@@ -788,6 +788,24 @@ export class EscrowClient {
     });
   }
 
+  /**
+   * Build an unsigned extend_escrow_ttl transaction.
+   *
+   * The contract function takes a single `order_id: BytesN<32>` argument and
+   * requires no on-chain auth (it only extends storage TTL), so the caller
+   * address is used solely as the transaction source account.
+   */
+  async buildExtendXdr(
+    orderIdHex: string, callerAddress: string,
+  ): Promise<{ unsignedXdr: string; networkPassphrase: string }> {
+    return this.rpc.buildUnsignedContractTx({
+      contractId: this.contractId,
+      method: 'extend_escrow_ttl',
+      args: [orderIdHex],
+      callerAddress,
+    });
+  }
+
   /** Scripts/tests only — NOT for HTTP handlers. */
   async deposit(
     payer: string, merchant: string, amount: bigint, token: string,

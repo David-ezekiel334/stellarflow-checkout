@@ -25,6 +25,30 @@
  *     5. Merchant signs + POST /api/escrow/:id/refund/submit → Refunded
  *     6. GET  /api/escrow/:id          → confirm status = refunded
  *
+ *   Order C (payer timeout refund):
+ *     1. POST /api/escrow with a short timeoutLedgers (PAYER_TIMEOUT_LEDGERS)
+ *     2. Payer signs + POST /api/escrow/:id/submit → Held
+ *     3. Early negative check: payer refund BEFORE the unlock ledger must be
+ *        rejected by the contract (TimeoutNotElapsed) and surfaced as an
+ *        error response by the server
+ *     4. Poll the RPC getLatestLedger until the session's payerUnlockLedger
+ *        has passed
+ *     5. POST /api/escrow/:id/refund with callerAddress = payer,
+ *        payer signs + POST /api/escrow/:id/refund/submit → Refunded
+ *     6. GET /api/escrow/:id → confirm status = refunded
+ *
+ *   Order D (TTL extension):
+ *     1. POST /api/escrow              → new session
+ *     2. Payer signs + POST /api/escrow/:id/submit → Held
+ *     3. POST /api/escrow/:id/extend   → unsigned extend_escrow_ttl XDR
+ *     4. Payer signs + POST /api/escrow/:id/extend/submit → success
+ *     5. GET /api/escrow/:id           → confirm status stays deposited (Held)
+ *
+ *   Event inspection (after Orders A–D):
+ *     - Query the RPC getEvents filtered by each order-id topic
+ *     - Print the topics/data of the Deposited/Released/Refunded events found
+ *       and assert at least one deposit event is present
+ *
  *   Negative check (Fix 1 live proof):
  *     - Attempt a deposit signed with a wrong merchant address
  *     - Assert server returns 400 and nothing is submitted to chain
@@ -32,7 +56,8 @@
  * ## Configuration (all via environment variables)
  *
  *   ESCROW_CONTRACT_ID   – deployed escrow contract address (C...)  [required]
- *   SOROBAN_RPC_URL      – Soroban RPC endpoint
+ *   SOROBAN_RPC_URL      – Soroban RPC endpoint (also used directly for
+ *                          getLatestLedger polling and getEvents inspection)
  *   SERVER_URL           – running demo server base URL
  *   RELEASE_API_KEY      – Bearer token for /release endpoint (if configured)
  *   TOKEN_CONTRACT_ID    – SAC token contract ID (defaults to native XLM SAC)
@@ -49,18 +74,26 @@
  *   # 3. Run
  *   npx ts-node scripts/escrow-testnet-demo.ts
  *
- * ⚠️  LIVE RUN STATUS: Run successfully on 2026-11-23 — see docs/testnet-proof.md for the
- *     full terminal output, all transaction hashes, and what was and was not covered.
+ * ⚠️  LIVE RUN STATUS: Orders A/B plus the wrong-merchant negative check were run
+ *     successfully on 2026-11-23 — see docs/testnet-proof.md for the full terminal
+ *     output, all transaction hashes, and what was and was not covered. Order C
+ *     (payer timeout refund), Order D (extend_escrow_ttl), and the getEvents
+ *     inspection step are NEW and have NOT yet been executed on a live network;
+ *     docs/testnet-proof.md contains a template section for recording that run.
  */
 
 import fetch from 'node-fetch';
-import { Keypair, TransactionBuilder, Networks } from '@stellar/stellar-sdk';
+import { Keypair, TransactionBuilder, Networks, nativeToScVal } from '@stellar/stellar-sdk';
 
 // ─── Configuration ────────────────────────────────────────────────────────────
 
 const SERVER_URL     = process.env['SERVER_URL']          ?? 'http://localhost:3000';
 const RELEASE_API_KEY = process.env['RELEASE_API_KEY']    ?? '';
 const NETWORK_PASSPHRASE = Networks.TESTNET;
+
+// Used only for the Order C ledger wait and the getEvents inspection step.
+const SOROBAN_RPC_URL =
+  process.env['SOROBAN_RPC_URL'] ?? 'https://soroban-testnet.stellar.org';
 
 // Native XLM SAC on testnet — override with TOKEN_CONTRACT_ID if needed
 const TOKEN_CONTRACT_ID =
@@ -69,6 +102,14 @@ const TOKEN_CONTRACT_ID =
 
 // Amount: 1 XLM = 10_000_000 stroops
 const DEPOSIT_AMOUNT = '10000000';
+
+// Order C timeout: short enough to wait through on a live run
+// (20 ledgers ≈ 100 s at ~5 s/ledger).
+const PAYER_TIMEOUT_LEDGERS = 20;
+
+// Ledger polling cadence and maximum wait for the Order C unlock ledger.
+const LEDGER_POLL_MS = 6_000;
+const LEDGER_WAIT_MAX_MS = 20 * 60_000;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -144,6 +185,81 @@ async function apiGet(path: string): Promise<Record<string, unknown>> {
   }
   return json;
 }
+
+// ─── Raw Soroban JSON-RPC helpers (ledger wait + event inspection) ────────────
+
+/** Narrow an unknown JSON value to a plain record. */
+function asRecord(value: unknown): Record<string, unknown> {
+  return (value ?? {}) as Record<string, unknown>;
+}
+
+async function rpcCall(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const res = await fetch(SOROBAN_RPC_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  if (!res.ok) {
+    throw new Error(`RPC ${method} → HTTP ${res.status}: ${await res.text()}`);
+  }
+  const json = (await res.json()) as Record<string, unknown>;
+  if (json['error'] !== undefined) {
+    throw new Error(`RPC ${method} error: ${JSON.stringify(json['error'])}`);
+  }
+  return asRecord(json['result']);
+}
+
+async function getLatestLedger(): Promise<number> {
+  const result = await rpcCall('getLatestLedger', {});
+  return Number(result['sequence']);
+}
+
+/**
+ * Wait until the network's latest ledger sequence is at least `target`.
+ * Polls every LEDGER_POLL_MS and gives up after LEDGER_WAIT_MAX_MS.
+ */
+async function waitForLedger(target: number): Promise<number> {
+  const deadline = Date.now() + LEDGER_WAIT_MAX_MS;
+  for (;;) {
+    const latest = await getLatestLedger();
+    if (latest >= target) {
+      return latest;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(`Timed out waiting for ledger ${target} (latest ${latest})`);
+    }
+    console.log(`  … ledger ${latest} < ${target}, waiting ${LEDGER_POLL_MS / 1000}s`);
+    await sleep(LEDGER_POLL_MS);
+  }
+}
+
+/**
+ * Base64 XDR of the ScVal topic that carries an order_id (BytesN<32>).
+ * Contract events publish topics ("escrow", "<verb>", order_id) — this returns
+ * the encoded order_id topic used to filter getEvents per order.
+ */
+function orderIdTopic(orderId: string): string {
+  const scVal = nativeToScVal(Buffer.from(orderId, 'hex'), { type: 'bytes' });
+  return (scVal as unknown as { toXDR: (format: string) => string }).toXDR('base64');
+}
+
+interface ContractEvent {
+  type: string;
+  contractId?: string;
+  topics?: string[];
+  data?: unknown;
+}
+
+/** Query getEvents for the contract events carrying a given order-id topic. */
+async function getEventsForOrderTopic(orderId: string, startLedger: number): Promise<ContractEvent[]> {
+  const result = await rpcCall('getEvents', {
+    startLedger: Math.max(1, startLedger),
+    filters: [{ type: 'contract', topics: [[orderIdTopic(orderId)]] }],
+  });
+  const events = (result['events'] ?? []) as unknown[];
+  return events.map((e) => asRecord(e) as unknown as ContractEvent);
+}
+
 
 /**
  * Sign an unsigned XDR with a Keypair.
@@ -344,6 +460,169 @@ async function main(): Promise<void> {
   const statusB = await apiGet(`/api/escrow/${orderIdB}`);
   assert(statusB['status'] === 'refunded', `Expected refunded status, got ${String(statusB['status'])}`);
 
+  // ─── ORDER C: deposit → payer timeout refund ───────────────────────────────
+  separator('Order C: deposit → payer timeout refund (short timeoutLedgers)');
+
+  console.log('\nStep C1: POST /api/escrow — create session with short timeoutLedgers');
+  const createC = await apiPost('/api/escrow', {
+    payerAddress:    payerKp.publicKey(),
+    merchantAddress: merchantKp.publicKey(),
+    tokenContractId: TOKEN_CONTRACT_ID,
+    amount:          DEPOSIT_AMOUNT,
+    timeoutLedgers:  PAYER_TIMEOUT_LEDGERS,
+  });
+  const orderIdC         = createC['orderId']           as string;
+  const unsignedDepositC = createC['unsignedDepositXdr'] as string;
+
+  console.log('\nStep C2: Payer signs and submits deposit');
+  const signedDepositC = signXdr(unsignedDepositC, payerKp);
+  const submitC = await apiPost(`/api/escrow/${orderIdC}/submit`, {
+    signedDepositXdr: signedDepositC,
+  });
+  assert(submitC['status'] === 'deposited', `Expected deposited, got ${String(submitC['status'])}`);
+  const depositTxC = submitC['txHash'] as string;
+  console.log(`  ✓ Deposit tx: ${depositTxC}`);
+
+  console.log('\nStep C3: GET /api/escrow/:id — read payerUnlockLedger');
+  const statusC1 = await apiGet(`/api/escrow/${orderIdC}`);
+  const unlockLedgerC = Number(statusC1['payerUnlockLedger']);
+  assert(
+    Number.isFinite(unlockLedgerC) && unlockLedgerC > 0,
+    `Expected a numeric payerUnlockLedger, got ${String(statusC1['payerUnlockLedger'])}`,
+  );
+  console.log(`  ✓ payerUnlockLedger: ${unlockLedgerC} (timeout ${PAYER_TIMEOUT_LEDGERS} ledgers)`);
+
+  console.log('\nStep C4: NEGATIVE — payer refund one ledger window too early must be rejected');
+  const earlyRefund = await apiPostExpectFail(`/api/escrow/${orderIdC}/refund`, {
+    callerAddress: payerKp.publicKey(),
+  });
+  log('early refund result', { status: earlyRefund.status, body: earlyRefund.body });
+  assert(earlyRefund.status !== 200, 'Expected the early payer refund to be rejected, got 200');
+  const earlyError = String(earlyRefund.body['error'] ?? earlyRefund.body['code'] ?? '');
+  assert(
+    /TimeoutNotElapsed/i.test(earlyError),
+    `Expected TimeoutNotElapsed in the rejection, got: ${JSON.stringify(earlyRefund.body)}`,
+  );
+  console.log('\n✅ Early payer refund correctly rejected with TimeoutNotElapsed');
+
+  console.log('\nStep C5: Poll RPC getLatestLedger until the unlock ledger has passed');
+  const latestAtUnlock = await waitForLedger(unlockLedgerC);
+  console.log(`  ✓ latest ledger ${latestAtUnlock} ≥ unlock ledger ${unlockLedgerC}`);
+
+  console.log('\nStep C6: POST /api/escrow/:id/refund (payer caller)');
+  const refundC = await apiPost(`/api/escrow/${orderIdC}/refund`, {
+    callerAddress: payerKp.publicKey(),
+  });
+  const unsignedRefundC = refundC['unsignedRefundXdr'] as string;
+
+  console.log('\nStep C7: Payer signs refund XDR');
+  const signedRefundC = signXdr(unsignedRefundC, payerKp);
+
+  console.log('\nStep C8: POST /api/escrow/:id/refund/submit (payer timeout refund)');
+  const refundSubmitC = await apiPost(`/api/escrow/${orderIdC}/refund/submit`, {
+    signedRefundXdr: signedRefundC,
+    callerAddress:  payerKp.publicKey(),
+  });
+  log('refundSubmitC', { txHash: refundSubmitC['txHash'], status: refundSubmitC['status'] });
+  assert(refundSubmitC['status'] === 'refunded', `Expected refunded, got ${String(refundSubmitC['status'])}`);
+  const refundTxC = refundSubmitC['txHash'] as string;
+  console.log(`  ✓ Payer timeout refund tx: ${refundTxC}`);
+
+  await sleep(2000);
+  const statusC2 = await apiGet(`/api/escrow/${orderIdC}`);
+  assert(statusC2['status'] === 'refunded', `Expected refunded status, got ${String(statusC2['status'])}`);
+
+  // ─── ORDER D: deposit → extend_escrow_ttl via HTTP ────────────────────────
+  separator('Order D: deposit → extend_escrow_ttl via HTTP endpoints');
+
+  console.log('\nStep D1: POST /api/escrow — create session');
+  const createD = await apiPost('/api/escrow', {
+    payerAddress:    payerKp.publicKey(),
+    merchantAddress: merchantKp.publicKey(),
+    tokenContractId: TOKEN_CONTRACT_ID,
+    amount:          DEPOSIT_AMOUNT,
+  });
+  const orderIdD         = createD['orderId']           as string;
+  const unsignedDepositD = createD['unsignedDepositXdr'] as string;
+
+  console.log('\nStep D2: Payer signs and submits deposit');
+  const signedDepositD = signXdr(unsignedDepositD, payerKp);
+  const submitD = await apiPost(`/api/escrow/${orderIdD}/submit`, {
+    signedDepositXdr: signedDepositD,
+  });
+  assert(submitD['status'] === 'deposited', `Expected deposited, got ${String(submitD['status'])}`);
+  const depositTxD = submitD['txHash'] as string;
+  console.log(`  ✓ Deposit tx: ${depositTxD}`);
+
+  console.log('\nStep D3: POST /api/escrow/:id/extend — get unsigned extend_escrow_ttl XDR');
+  const extendD = await apiPost(`/api/escrow/${orderIdD}/extend`, {
+    callerAddress: payerKp.publicKey(),
+  });
+  const unsignedExtendD = extendD['unsignedExtendXdr'] as string;
+  assert(typeof unsignedExtendD === 'string' && unsignedExtendD.length > 0,
+    'Expected unsignedExtendXdr in the extend response');
+
+  console.log('\nStep D4: Payer signs extend XDR');
+  const signedExtendD = signXdr(unsignedExtendD, payerKp);
+
+  console.log('\nStep D5: POST /api/escrow/:id/extend/submit');
+  const extendSubmitD = await apiPost(`/api/escrow/${orderIdD}/extend/submit`, {
+    signedExtendXdr: signedExtendD,
+    callerAddress:  payerKp.publicKey(),
+  });
+  log('extendSubmitD', { txHash: extendSubmitD['txHash'], status: extendSubmitD['status'] });
+  assert(typeof extendSubmitD['txHash'] === 'string' && (extendSubmitD['txHash'] as string).length > 0,
+    `Expected a txHash for the extend submission, got ${JSON.stringify(extendSubmitD)}`);
+  assert(extendSubmitD['status'] === 'deposited',
+    `Expected the extend response to report status deposited, got ${String(extendSubmitD['status'])}`);
+  const extendTxD = extendSubmitD['txHash'] as string;
+  console.log(`  ✓ TTL extension tx: ${extendTxD}`);
+
+  console.log('\nStep D6: GET /api/escrow/:id — session stays deposited (on-chain Held)');
+  await sleep(2000);
+  const statusD = await apiGet(`/api/escrow/${orderIdD}`);
+  const onChainD = asRecord(statusD['onChain']) as Record<string, unknown>;
+  assert(statusD['status'] === 'deposited',
+    `Expected session to stay deposited after TTL extension, got ${String(statusD['status'])}`);
+  assert(String(onChainD['status'] ?? '') === 'Held',
+    `Expected on-chain status Held after TTL extension, got ${JSON.stringify(onChainD['status'])}`);
+
+  // ─── Event inspection: getEvents filtered by order-id topic ────────────────
+  separator('Event inspection: RPC getEvents filtered by order-id topic');
+
+  const latestLedger = await getLatestLedger();
+  // Wide enough window to cover the deposit ledgers of Orders A–D.
+  const eventStartLedger = Math.max(1, latestLedger - 500);
+  const orders = [
+    { label: 'A', orderId: orderIdA },
+    { label: 'B', orderId: orderIdB },
+    { label: 'C', orderId: orderIdC },
+    { label: 'D', orderId: orderIdD },
+  ];
+
+  let totalEvents = 0;
+  let depositEvents = 0;
+  for (const order of orders) {
+    const events = await getEventsForOrderTopic(order.orderId, eventStartLedger);
+    console.log(`\n  Order ${order.label} (${order.orderId.slice(0, 16)}…) — ${events.length} event(s):`);
+    for (const event of events) {
+      totalEvents += 1;
+      if ((event.topics ?? []).length >= 2) depositEvents += 1; // verb topic present
+      log(`order ${order.label} event`, {
+        type: event.type,
+        contractId: event.contractId,
+        topics: event.topics,
+        data: event.data,
+      });
+    }
+  }
+
+  assert(totalEvents > 0,
+    'Expected at least one contract event across Orders A–D via getEvents');
+  assert(depositEvents > 0,
+    'Expected at least one deposit/state event with the order-id topic');
+  console.log(`\n  ✓ ${totalEvents} state-transition event(s) found across Orders A–D`);
+
   // ─── Summary ──────────────────────────────────────────────────────────────
   separator('Summary');
 
@@ -360,11 +639,25 @@ async function main(): Promise<void> {
   console.log(`   Deposit tx:  ${depositTxB}`);
   console.log(`   Refund tx:   ${refundTxB}`);
 
+  console.log('\n✅ Order C (payer timeout refund):');
+  console.log(`   Order ID:    ${orderIdC}`);
+  console.log(`   Deposit tx:  ${depositTxC}`);
+  console.log(`   Refund tx:   ${refundTxC}`);
+
+  console.log('\n✅ Order D (extend_escrow_ttl):');
+  console.log(`   Order ID:    ${orderIdD}`);
+  console.log(`   Deposit tx:  ${depositTxD}`);
+  console.log(`   Extend tx:   ${extendTxD}`);
+
   console.log('\nVerify on Stellar Expert:');
   console.log(`  https://stellar.expert/explorer/testnet/tx/${depositTxA}`);
   console.log(`  https://stellar.expert/explorer/testnet/tx/${releaseTxA}`);
   console.log(`  https://stellar.expert/explorer/testnet/tx/${depositTxB}`);
   console.log(`  https://stellar.expert/explorer/testnet/tx/${refundTxB}`);
+  console.log(`  https://stellar.expert/explorer/testnet/tx/${depositTxC}`);
+  console.log(`  https://stellar.expert/explorer/testnet/tx/${refundTxC}`);
+  console.log(`  https://stellar.expert/explorer/testnet/tx/${depositTxD}`);
+  console.log(`  https://stellar.expert/explorer/testnet/tx/${extendTxD}`);
 
   console.log('\n✅ Testnet proof complete. Paste the output above into docs/testnet-proof.md.');
 }

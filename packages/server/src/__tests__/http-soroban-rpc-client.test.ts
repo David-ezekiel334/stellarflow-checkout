@@ -60,6 +60,7 @@ import {
   Networks,
   Keypair,
   Account,
+  scValToNative,
 } from '@stellar/stellar-sdk';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -288,6 +289,42 @@ describe('HttpSorobanRpcClient.buildUnsignedContractTx()', () => {
 
     const arg = mockServerMethods.simulateTransaction.mock.calls[0]?.[0];
     expect(typeof (arg as { toXDR?: unknown }).toXDR).toBe('function');
+  });
+
+  it('encodes the single extend_escrow_ttl order_id argument as 32-byte ScVal bytes', async () => {
+    mockServerMethods.getAccount.mockResolvedValue(new Account(PAYER, '100'));
+    mockServerMethods.simulateTransaction.mockResolvedValue(makeSimSuccess());
+
+    await client.buildUnsignedContractTx({
+      contractId: CONTRACT_ID,
+      method: 'extend_escrow_ttl',
+      args: [ORDER_ID_HEX],
+      callerAddress: PAYER,
+    });
+
+    const tx = mockServerMethods.simulateTransaction.mock.calls[0]?.[0] as unknown as {
+      operations: Array<{
+        type: string;
+        func?: {
+          type?: string;
+          invokeContract?: {
+            functionName?: { toString(): string };
+            args?: unknown[];
+          };
+        };
+      }>;
+    };
+    expect(tx.operations).toHaveLength(1);
+    const op = tx.operations[0]!;
+    expect(op.type).toBe('invokeHostFunction');
+    expect(op.func?.type).toBe('hostFunctionTypeInvokeContract');
+    expect(op.func?.invokeContract?.functionName?.toString()).toBe('extend_escrow_ttl');
+
+    const args = op.func?.invokeContract?.args ?? [];
+    expect(args).toHaveLength(1);
+    const decoded = scValToNative(args[0] as Parameters<typeof scValToNative>[0]);
+    const bytes = decoded instanceof Uint8Array ? Buffer.from(decoded) : decoded as Buffer;
+    expect(bytes.equals(Buffer.from(ORDER_ID_HEX, 'hex'))).toBe(true);
   });
 
   it('throws EscrowRpcError(NETWORK_ERROR) when getAccount throws', async () => {

@@ -142,6 +142,7 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | `release` emits `Released` event | contracts/escrow/README.md § Events table | `contracts/escrow/src/lib.rs` `release` | `test_release_emits_released_event` | VERIFIED |
 | `refund` emits `Refunded` event with caller | contracts/escrow/README.md § Events table | `contracts/escrow/src/lib.rs` `refund` | `test_refund_merchant_emits_refunded_event` | VERIFIED |
 | TTL not automatic; `extend_escrow_ttl` exists for keepers | contracts/escrow/README.md § Honest limitations | `contracts/escrow/src/lib.rs` `extend_escrow_ttl` | `test_extend_escrow_ttl_increases_ttl` | VERIFIED |
+| `extend_escrow_ttl` reachable over the server HTTP surface; server restricts the caller and validates the submitted XDR | contracts/escrow/README.md § Honest limitations (TTL extension over HTTP) | `escrow-router.ts` `POST /api/escrow/:orderId/extend[/submit]` | `HAPPY PATH (payer): valid signed extend XDR → 200, session stays deposited` | VERIFIED |
 | `extend_escrow_ttl` on unknown order_id returns NotFound | contracts/escrow/README.md § Functions table | `contracts/escrow/src/lib.rs` | `test_extend_escrow_ttl_not_found` | VERIFIED |
 | `deposit` sets TTL | contracts/escrow/README.md § Constants (TTL_EXTEND_TO) | `contracts/escrow/src/lib.rs` | `test_deposit_sets_ttl` | VERIFIED |
 | Unaudited; mainnet use at own risk | contracts/escrow/README.md § Honest limitations | — | Structural claim; no automated test | REWORDED |

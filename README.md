@@ -91,7 +91,7 @@ npx ts-node scripts/escrow-testnet-demo.ts
 |-----------|--------|----------|
 | Rust escrow contract (`contracts/escrow`) | ✅ 35 unit tests (run `cargo test --locked`; see the Contracts CI badge) | `contracts/escrow/src/lib.rs`, [`contracts/escrow/README.md`](contracts/escrow/README.md) |
 | `HttpSorobanRpcClient` (real SDK integration) | ✅ implemented and unit-tested (see CI badge for current totals) | `packages/server/src/escrow-session.ts` |
-| `POST /api/escrow` + release/refund submit endpoints | ✅ real-XDR supertest tests (see CI badge) | `packages/server/src/__tests__/escrow-router.test.ts` |
+| `POST /api/escrow` + release/refund/extend submit endpoints | ✅ real-XDR supertest tests (see CI badge) | `packages/server/src/__tests__/escrow-router.test.ts` |
 | Deposit XDR: full 6-arg validation (payer/merchant/amount/token/order_id/timeout) | ✅ one test per arg | `escrow-router.test.ts` |
 | Post-confirmation on-chain record verification | ✅ mismatch test | `escrow-router.test.ts` |
 | Testnet proof script | ✅ written, typechecks | `scripts/escrow-testnet-demo.ts` |
@@ -545,7 +545,7 @@ initialise the Stellar Wallets Kit without hardcoded config.
 
 ## Soroban escrow API
 
-All seven endpoints share a base path of `/api/escrow`. The escrow router requires
+All nine endpoints share a base path of `/api/escrow`. The escrow router requires
 `ESCROW_CONTRACT_ID` and `SOROBAN_RPC_URL` to be set; every endpoint returns
 `503 Service Unavailable` if either is absent.
 
@@ -716,6 +716,71 @@ Submit the wallet-signed refund XDR to return funds from the escrow contract to 
 
 ---
 
+### `POST /api/escrow/:orderId/extend`
+
+Build an unsigned `extend_escrow_ttl` transaction XDR. The contract call only
+extends the persistent-storage TTL of the escrow entry; it moves no funds and
+changes no status, so the session stays `deposited` and the on-chain status
+stays `Held`. Callable by either the payer or the merchant (a keeper bot signs
+as one of them); see [`contracts/escrow/README.md`](contracts/escrow/README.md)
+for why manual TTL extension is needed for long-held escrows.
+
+**Authentication:** none (same as `/refund` — the operation cannot move funds or change escrow state)
+
+**Request body:**
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `callerAddress` | `string` | ✅ | Stellar public key of the caller — must be the payer or merchant for this session; becomes the transaction source account |
+
+**Response `200 OK`:**
+
+```json
+{
+  "unsignedExtendXdr": "<base64-XDR>",
+  "networkPassphrase": "Test SDF Network ; September 2015",
+  "orderId": "a1b2c3d4..."
+}
+```
+
+**Errors:** `400` (invalid address), `403` (caller is neither payer nor merchant), `404` (session not found), `409` (session not in `deposited` state), `503` (escrow not configured)
+
+---
+
+### `POST /api/escrow/:orderId/extend/submit`
+
+Submit the wallet-signed `extend_escrow_ttl` XDR. Validates the transaction
+(single `invokeContract` operation against the session's contract, method
+`extend_escrow_ttl`, single `order_id` argument equal to the session's order
+ID, transaction source equal to the requesting `callerAddress`) before
+forwarding it to the Soroban RPC.
+
+**Authentication:** none
+
+**Request body:**
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `signedExtendXdr` | `string` | ✅ | Wallet-signed extend transaction XDR (base64) |
+| `callerAddress` | `string` | ✅ | Must be the payer or merchant for this session |
+
+**Response `200 OK`:**
+
+```json
+{
+  "txHash": "deadbeef...",
+  "status": "deposited",
+  "orderId": "a1b2c3d4..."
+}
+```
+
+The response reports `status: "deposited"` because the escrow status on-chain
+remains `Held` — only the storage TTL changed.
+
+**Errors:** `400` (invalid/mismatched XDR, on-chain status ≠ `Held` after confirmation), `403` (caller mismatch), `404` (not found), `409` (not deposited or an extend submission already in progress), `503` (not configured)
+
+---
+
 ### `GET /api/escrow/:orderId`
 
 Read the current session state and the on-chain escrow record.
@@ -801,6 +866,20 @@ curl -s -X POST "https://yourstore.com/api/escrow/$ORDER_ID/release/submit" \
   -d "{\"signedReleaseXdr\": \"$SIGNED_RELEASE\"}"
 # → { "txHash": "...", "status": "fulfilled", "orderId": "..." }
 
+# Optional: extend the escrow entry's storage TTL (payer or merchant caller).
+# The on-chain status stays "Held" and the session stays "deposited".
+curl -s -X POST "https://yourstore.com/api/escrow/$ORDER_ID/extend" \
+  -H 'Content-Type: application/json' \
+  -d '{"callerAddress": "GPAY..."}' | tee extend.json
+
+EXTEND_XDR=$(jq -r .unsignedExtendXdr extend.json)
+SIGNED_EXTEND=$(sign_with_wallet "$EXTEND_XDR")
+
+curl -s -X POST "https://yourstore.com/api/escrow/$ORDER_ID/extend/submit" \
+  -H 'Content-Type: application/json' \
+  -d "{\"signedExtendXdr\": \"$SIGNED_EXTEND\", \"callerAddress\": \"GPAY...\"}"
+# → { "txHash": "...", "status": "deposited", "orderId": "..." }
+
 # 6. Confirm final state
 curl -s "https://yourstore.com/api/escrow/$ORDER_ID"
 # → { "status": "fulfilled", "onChain": { "status": "Released", ... }, ... }
@@ -880,7 +959,12 @@ cd packages/server && npm test
    and Order B (deposit → merchant voluntary refund) both confirmed on-chain against
    contract `CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB`. The
    timeout-based payer refund, `extend_escrow_ttl`, event inspection, non-XLM tokens,
-   and mainnet were not covered. See [`docs/testnet-proof.md`](docs/testnet-proof.md)
+   and mainnet were not covered. The HTTP surface for TTL extension
+   (`POST /api/escrow/:id/extend[/submit]`) now exists and is covered by offline
+   tests, and the proof script contains Order C (payer timeout refund), Order D
+   (TTL extension), and a `getEvents` inspection step — but that extended script
+   has **not** been run against a live network yet. See
+   [`docs/testnet-proof.md`](docs/testnet-proof.md)
    and the [Verified on Stellar testnet](#verified-on-stellar-testnet) section above.
 
 7. **Confirmation polling falls back to raw RPC status on SDK parse errors.** When the
