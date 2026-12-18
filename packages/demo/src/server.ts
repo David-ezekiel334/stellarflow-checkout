@@ -72,6 +72,30 @@ const PORT = parseInt(process.env.PORT ?? '3000', 10);
 // serves the well-known file itself (see the route below) whenever this is set.
 const ORIGIN_DOMAIN = process.env.ORIGIN_DOMAIN;
 const QUOTE_TTL_MS = parseInt(process.env.QUOTE_TTL_MS ?? '180000', 10);
+
+// Opt-in market-checked USDC quoting (see QuoteServiceOptions.usdcMode).
+// 'pegged' (default) keeps USDC at exactly $1.00 with no market lookup — the
+// historical behaviour. 'market' prices USDC from the configured price source
+// and refuses to quote (PegDriftError → the checkout endpoint's existing 500
+// path) when the fetched price deviates from $1.00 by more than the drift
+// threshold below.
+const QUOTE_USDC_MODE_RAW = process.env.QUOTE_USDC_MODE ?? 'pegged';
+if (QUOTE_USDC_MODE_RAW !== 'pegged' && QUOTE_USDC_MODE_RAW !== 'market') {
+  console.error('QUOTE_USDC_MODE must be "pegged" or "market"');
+  process.exit(1);
+}
+const QUOTE_USDC_MODE = QUOTE_USDC_MODE_RAW as 'pegged' | 'market';
+const QUOTE_USDC_MAX_PEG_DRIFT_RAW = process.env.QUOTE_USDC_MAX_PEG_DRIFT ?? '0.02';
+const QUOTE_USDC_MAX_PEG_DRIFT = Number(QUOTE_USDC_MAX_PEG_DRIFT_RAW);
+if (!Number.isFinite(QUOTE_USDC_MAX_PEG_DRIFT) || QUOTE_USDC_MAX_PEG_DRIFT <= 0) {
+  console.error('QUOTE_USDC_MAX_PEG_DRIFT must be a positive number (dollars, e.g. 0.02)');
+  process.exit(1);
+}
+if (QUOTE_USDC_MODE === 'market') {
+  console.log(
+    `[quote] USDC market mode enabled (max peg drift $${QUOTE_USDC_MAX_PEG_DRIFT.toFixed(4)})`,
+  );
+}
 // Optional: restrict GET /api/sessions to Bearer token auth.
 // Leave unset in local dev to keep the endpoint open.
 const SESSIONS_API_KEY = process.env.SESSIONS_API_KEY;
@@ -182,7 +206,11 @@ if (WEBHOOK_URL && WEBHOOK_SECRET) {
   console.log('[webhook] HTTP delivery disabled (WEBHOOK_URL and WEBHOOK_SECRET not set)');
 }
 
-const quoteService = new QuoteService(priceSource, { quoteTtlMs: QUOTE_TTL_MS });
+const quoteService = new QuoteService(priceSource, {
+  quoteTtlMs: QUOTE_TTL_MS,
+  usdcMode: QUOTE_USDC_MODE,
+  usdcMaxPegDrift: QUOTE_USDC_MAX_PEG_DRIFT,
+});
 const paymentProcessor = new PaymentProcessor(
   sessionManager,
   sqliteIdempotencyStore ? { idempotencyStore: sqliteIdempotencyStore } : {},
@@ -330,6 +358,7 @@ app.get('/health', (_req, res) => {
     quoteTtlMs: QUOTE_TTL_MS,
     sessionStore: SESSION_STORE_MODE,
     priceSource: PRICE_SOURCE_MODE,
+    usdcQuoteMode: QUOTE_USDC_MODE,
   });
 });
 

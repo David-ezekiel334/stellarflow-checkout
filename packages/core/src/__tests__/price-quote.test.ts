@@ -6,6 +6,7 @@ import {
   QuoteService,
   CoinGeckoPriceSource,
   DEFAULT_QUOTE_TTL_MS,
+  PegDriftError,
 } from '../price-quote';
 import type { PriceSource } from '../price-quote';
 
@@ -15,6 +16,7 @@ class MockPriceSource implements PriceSource {
   readonly name = 'mock';
   private prices: Record<string, number>;
   public callCount = 0;
+  public assetCalls: Record<string, number> = {};
 
   constructor(prices: Record<string, number> = { XLM: 0.12, USDC: 1.0 }) {
     this.prices = prices;
@@ -22,6 +24,7 @@ class MockPriceSource implements PriceSource {
 
   async getUsdPrice(assetCode: 'XLM' | 'USDC'): Promise<number> {
     this.callCount++;
+    this.assetCalls[assetCode] = (this.assetCalls[assetCode] ?? 0) + 1;
     const price = this.prices[assetCode];
     if (!price) throw new Error(`No mock price for ${assetCode}`);
     return price;
@@ -142,13 +145,142 @@ describe('QuoteService', () => {
   });
 });
 
-// ─── CoinGeckoPriceSource — USDC special case ─────────────────────────────────
+// ─── QuoteService — USDC modes and depeg guard ────────────────────────────────
+
+describe('QuoteService USDC modes', () => {
+  it('pegged default never calls getUsdPrice for USDC', async () => {
+    const source = new MockPriceSource({ XLM: 0.12, USDC: 0.5 });
+    const svc = new QuoteService(source);
+
+    const quote = await svc.quote(10.0, 'USDC');
+
+    expect(source.assetCalls['USDC']).toBeUndefined();
+    expect(source.callCount).toBe(0);
+    expect(quote.pricePerUnit).toBe(1.0);
+    expect(quote.cryptoAmount).toBe('10.0000000');
+    expect(quote.source).toBe('mock');
+  });
+
+  it('market mode quotes USDC from the source USDC price', async () => {
+    const source = new MockPriceSource({ XLM: 0.12, USDC: 1.005 });
+    const svc = new QuoteService(source, { usdcMode: 'market' });
+
+    const quote = await svc.quote(10.0, 'USDC');
+
+    expect(source.assetCalls['USDC']).toBe(1);
+    expect(quote.pricePerUnit).toBe(1.005);
+    expect(quote.assetCode).toBe('USDC');
+    expect(quote.cryptoAmount).toBe((10.0 / 1.005).toFixed(7));
+    expect(quote.source).toBe('mock');
+  });
+
+  it('market mode within tolerance quotes from the market price', async () => {
+    const source = new MockPriceSource({ XLM: 0.12, USDC: 1.01 });
+    const svc = new QuoteService(source, { usdcMode: 'market' });
+
+    const quote = await svc.quote(25.0, 'USDC');
+
+    // |1.01 − 1.00| = 0.01 ≤ default 0.02 drift — quote from the market price.
+    expect(quote.pricePerUnit).toBe(1.01);
+    expect(quote.cryptoAmount).toBe((25.0 / 1.01).toFixed(7));
+  });
+
+  it('market mode throws PegDriftError with the observed price beyond the drift threshold', async () => {
+    const source = new MockPriceSource({ XLM: 0.12, USDC: 0.5 });
+    const svc = new QuoteService(source, { usdcMode: 'market' });
+
+    await expect(svc.quote(10.0, 'USDC')).rejects.toBeInstanceOf(PegDriftError);
+
+    let caught: PegDriftError | undefined;
+    try {
+      await svc.quote(10.0, 'USDC');
+    } catch (err) {
+      caught = err as PegDriftError;
+    }
+    expect(caught).toBeInstanceOf(PegDriftError);
+    expect(caught!.observedPrice).toBe(0.5);
+    expect(caught!.maxDrift).toBe(0.02);
+    expect(caught!.message).toContain('0.5');
+  });
+
+  it('drift threshold is configurable', async () => {
+    // Tight threshold: a 1-cent deviation is beyond 0.005 and must throw.
+    const tightSource = new MockPriceSource({ XLM: 0.12, USDC: 0.99 });
+    const tight = new QuoteService(tightSource, { usdcMode: 'market', usdcMaxPegDrift: 0.005 });
+    await expect(tight.quote(10.0, 'USDC')).rejects.toBeInstanceOf(PegDriftError);
+
+    // Loose threshold: the same 1-cent deviation quotes from the market price.
+    const looseSource = new MockPriceSource({ XLM: 0.12, USDC: 0.99 });
+    const loose = new QuoteService(looseSource, { usdcMode: 'market', usdcMaxPegDrift: 0.05 });
+    const quote = await loose.quote(10.0, 'USDC');
+    expect(quote.pricePerUnit).toBe(0.99);
+    expect(quote.cryptoAmount).toBe((10.0 / 0.99).toFixed(7));
+  });
+
+  it('market mode caches the USDC price within the TTL window', async () => {
+    const source = new MockPriceSource({ XLM: 0.12, USDC: 1.01 });
+    const svc = new QuoteService(source, { usdcMode: 'market', quoteTtlMs: 60_000 });
+
+    await svc.quote(10.0, 'USDC');
+    await svc.quote(20.0, 'USDC');
+
+    expect(source.assetCalls['USDC']).toBe(1);
+  });
+
+  it('pegged mode ignores a drifting USDC market price', async () => {
+    const source = new MockPriceSource({ XLM: 0.12, USDC: 0.5 });
+    const svc = new QuoteService(source, { usdcMode: 'pegged', usdcMaxPegDrift: 0.005 });
+
+    // The drift threshold is only consulted in market mode — pegged quoting
+    // never reads the source, so a depeg cannot break the default path.
+    const quote = await svc.quote(10.0, 'USDC');
+    expect(quote.pricePerUnit).toBe(1.0);
+    expect(source.assetCalls['USDC']).toBeUndefined();
+  });
+});
+
+// ─── CoinGeckoPriceSource — USDC market price ─────────────────────────────────
 
 describe('CoinGeckoPriceSource', () => {
-  it('returns 1.0 for USDC without making an API call', async () => {
-    // We can test this without mocking fetch because USDC short-circuits
+  it('fetches the USDC market price from the usd-coin endpoint', async () => {
     const source = new CoinGeckoPriceSource();
-    const price = await source.getUsdPrice('USDC');
-    expect(price).toBe(1.0);
+
+    // Stub global fetch — no network call leaves the test process.
+    const originalFetch = globalThis.fetch;
+    const fetchMock = jest.fn(async (_url: unknown) => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({ 'usd-coin': { usd: 1.02 } }),
+    }));
+    (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
+
+    try {
+      const price = await source.getUsdPrice('USDC');
+      expect(price).toBe(1.02);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0][0])).toContain('ids=usd-coin');
+    } finally {
+      (globalThis as unknown as { fetch: unknown }).fetch = originalFetch;
+    }
+  });
+
+  it('throws when CoinGecko returns no USDC price', async () => {
+    const source = new CoinGeckoPriceSource();
+
+    const originalFetch = globalThis.fetch;
+    const fetchMock = jest.fn(async (_url: unknown) => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({ 'usd-coin': {} }),
+    }));
+    (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
+
+    try {
+      await expect(source.getUsdPrice('USDC')).rejects.toThrow('unexpected payload');
+    } finally {
+      (globalThis as unknown as { fetch: unknown }).fetch = originalFetch;
+    }
   });
 });

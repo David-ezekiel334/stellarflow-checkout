@@ -122,8 +122,10 @@ const DEFAULT_MAX_PRICE_AGE_MS = 600_000;
  * Uses `rpc.Server.simulateTransaction` for free read-only contract simulation.
  * Never submits a signed transaction; no private key is required.
  *
- * USDC short-circuits at exactly $1.00 (same logic as CoinGeckoPriceSource)
- * to avoid a redundant RPC call for a known stablecoin.
+ * USDC short-circuits at exactly $1.00 (regulated stablecoin; no RPC call).
+ * QuoteService owns the depeg guard for every PriceSource, so quotes sourced
+ * from Reflector get the same PegDriftError protection as CoinGecko-sourced
+ * quotes whenever QuoteServiceOptions.usdcMode is 'market'.
  */
 export class ReflectorPriceSource implements PriceSource {
   readonly name = 'Reflector (on-chain oracle)';
@@ -148,7 +150,9 @@ export class ReflectorPriceSource implements PriceSource {
   /**
    * Return the current USD price of `assetCode`.
    *
-   * - USDC always returns 1.0 (stablecoin short-circuit, no RPC call).
+   * - USDC always returns 1.0 (stablecoin short-circuit, no RPC call). Any
+   *   market-mode depeg protection lives in QuoteService, which applies it to
+   *   every PriceSource implementation identically.
    * - XLM and other assets call `lastprice(Asset::Other(Symbol))` on the
    *   Reflector contract and decode the result.
    *

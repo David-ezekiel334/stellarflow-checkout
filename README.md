@@ -844,8 +844,19 @@ cd packages/server && npm test
 1. **No sybil resistance / allow-list.** Any Stellar address can initiate a payment.
    Add an allow-list or minimum-stake requirement at the application layer if needed.
 
-2. **Fixed credit allocation.** USDC is pegged at $1.00 exactly. If USDC depegs,
-   pause the widget manually.
+2. **USDC depeg guard (opt-in).** By default USDC quotes are pegged at exactly
+   $1.00 and the price source is never called for USDC. Opting in with
+   `QUOTE_USDC_MODE=market` (demo env var) or
+   `QuoteServiceOptions.usdcMode: 'market'` makes the service price USDC from
+   the configured price source — CoinGecko returns the `usd-coin` market price,
+   and Reflector keeps its stablecoin short-circuit — under the same TTL cache
+   as XLM. In market mode the service refuses to quote when the fetched price
+   deviates from $1.00 by more than `usdcMaxPegDrift` (default $0.02,
+   configurable via `QuoteServiceOptions.usdcMaxPegDrift` or
+   `QUOTE_USDC_MAX_PEG_DRIFT` in the demo): `quote()` throws `PegDriftError`
+   carrying the observed price, the checkout request fails through its existing
+   error path, and the widget shows its error modal instead of quoting a crypto
+   amount the payment validator would then demand exactly.
 
 3. **No automated refunds.** Stellar has no native transaction reversal. See
    [ARCHITECTURE.md](ARCHITECTURE.md) for the manual refund process.
