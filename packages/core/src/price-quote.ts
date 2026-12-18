@@ -16,13 +16,32 @@
  *     - After expiry, a new quote is issued with the current price.
  *   Merchants can override DEFAULT_QUOTE_TTL_MS via config.
  *
- *   USDC stability: USDC is treated as $1.00 USD exactly. We do NOT call
- *   a price API for USDC — this avoids CoinGecko rate limits for the common
- *   case and is correct for a regulated stablecoin. If USDC depegs, the
- *   merchant can pause the widget manually.
+ *   USDC stability: two modes, selected by QuoteServiceOptions.usdcMode.
+ *     - 'pegged' (default): USDC is treated as $1.00 USD exactly and the
+ *       price source is never called for USDC. This avoids CoinGecko rate
+ *       limits for the common case and is byte-for-byte the historical
+ *       behaviour of this package.
+ *     - 'market': the service asks the configured PriceSource for the USDC
+ *       price (cached under the same TTL rule as XLM) and quotes from it.
+ *       Both shipped sources return a real market price for USDC when asked
+ *       (CoinGecko via the usd-coin id; Reflector short-circuits at $1.00 for
+ *       a regulated stablecoin), so the guard below applies identically to
+ *       whichever source is wired in.
+ *
+ *   Depeg guard (market mode only): if the fetched USDC price deviates from
+ *   $1.00 by more than QuoteServiceOptions.usdcMaxPegDrift (default $0.02,
+ *   i.e. two cents) in either direction, quote() throws PegDriftError
+ *   carrying the observed price rather than quoting a cryptoAmount that no
+ *   longer matches the fiat amount. Callers fail through their existing error
+ *   path — the checkout endpoint answers 500 and the widget shows its error
+ *   modal — instead of quoting a wrong amount that the payment validator
+ *   would then demand exactly.
  */
 
 export const DEFAULT_QUOTE_TTL_MS = 3 * 60 * 1000; // 3 minutes
+
+/** Default maximum tolerated |USDC market price − $1.00| before quoting fails. */
+export const DEFAULT_USDC_MAX_PEG_DRIFT = 0.02;
 
 // ─── Interface ────────────────────────────────────────────────────────────────
 
@@ -83,9 +102,6 @@ export class CoinGeckoPriceSource implements PriceSource {
   }
 
   async getUsdPrice(assetCode: 'XLM' | 'USDC'): Promise<number> {
-    // USDC is a regulated stablecoin — treat it as exactly $1.00.
-    if (assetCode === 'USDC') return 1.0;
-
     const id = COINGECKO_IDS[assetCode];
     const url = `${this.baseUrl}/simple/price?ids=${id}&vs_currencies=usd`;
 
@@ -118,6 +134,39 @@ export class CoinGeckoPriceSource implements PriceSource {
 export interface QuoteServiceOptions {
   /** TTL for quotes in milliseconds. Default: DEFAULT_QUOTE_TTL_MS (3 min) */
   quoteTtlMs?: number;
+  /**
+   * USDC pricing mode. Default: 'pegged' — USDC quotes at exactly $1.00 and
+   * the price source is never called for USDC. 'market' prices USDC from the
+   * configured PriceSource (same TTL cache as XLM) and applies the depeg
+   * guard below.
+   */
+  usdcMode?: 'pegged' | 'market';
+  /**
+   * Maximum tolerated |USDC market price − $1.00| in USD before market-mode
+   * quoting fails with PegDriftError. Default: DEFAULT_USDC_MAX_PEG_DRIFT
+   * ($0.02).
+   */
+  usdcMaxPegDrift?: number;
+}
+
+/**
+ * Thrown in market mode when the fetched USDC price deviates from $1.00 by more
+ * than the configured usdcMaxPegDrift. Carries the observed price so callers
+ * can surface it (logs, error UI) without parsing the message.
+ */
+export class PegDriftError extends Error {
+  readonly observedPrice: number;
+  readonly maxDrift: number;
+
+  constructor(observedPrice: number, maxDrift: number) {
+    super(
+      `USDC price ${observedPrice} deviates from the $1.00 peg by more than the ` +
+        `allowed drift of ${maxDrift}; refusing to quote`,
+    );
+    this.name = 'PegDriftError';
+    this.observedPrice = observedPrice;
+    this.maxDrift = maxDrift;
+  }
 }
 
 /**
@@ -128,22 +177,42 @@ export interface QuoteServiceOptions {
 export class QuoteService {
   private readonly source: PriceSource;
   private readonly ttlMs: number;
+  private readonly usdcMode: 'pegged' | 'market';
+  private readonly usdcMaxPegDrift: number;
   private readonly priceCache = new Map<string, { price: number; fetchedAt: number }>();
 
   constructor(source: PriceSource, opts: QuoteServiceOptions = {}) {
     this.source = source;
     this.ttlMs = opts.quoteTtlMs ?? DEFAULT_QUOTE_TTL_MS;
+    this.usdcMode = opts.usdcMode ?? 'pegged';
+    this.usdcMaxPegDrift = opts.usdcMaxPegDrift ?? DEFAULT_USDC_MAX_PEG_DRIFT;
   }
 
   /**
    * Generate a price quote for the given fiat amount and asset.
    * @param fiatAmount   Amount in USD the merchant wants to receive.
    * @param assetCode    The crypto asset to price.
+   *
+   * USDC follows QuoteServiceOptions.usdcMode: pegged (default) short-circuits
+   * at $1.00 with no source call; market fetches the source's USDC price
+   * (TTL-cached like XLM) and throws PegDriftError when it deviates from
+   * $1.00 by more than usdcMaxPegDrift, in either direction.
    */
   async quote(fiatAmount: number, assetCode: 'XLM' | 'USDC'): Promise<PriceQuote> {
     if (fiatAmount <= 0) throw new Error('fiatAmount must be positive');
 
-    const pricePerUnit = await this.getCachedPrice(assetCode);
+    const pricePerUnit =
+      assetCode === 'USDC' && this.usdcMode === 'pegged'
+        ? 1.0
+        : await this.getCachedPrice(assetCode);
+
+    if (assetCode === 'USDC' && this.usdcMode === 'market') {
+      const drift = Math.abs(pricePerUnit - 1.0);
+      if (drift > this.usdcMaxPegDrift) {
+        throw new PegDriftError(pricePerUnit, this.usdcMaxPegDrift);
+      }
+    }
+
     const rawAmount = fiatAmount / pricePerUnit;
     // Stellar amounts have max 7 decimal places
     const cryptoAmount = rawAmount.toFixed(7);

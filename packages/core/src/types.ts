@@ -47,6 +47,18 @@ export interface CheckoutSession {
   status: PaymentStatus;
   /** The network to use — testnet by default */
   network: StellarNetwork;
+  /**
+   * Per-session bearer secret (32 random bytes, hex-encoded) returned once in
+   * the POST /api/checkout 201 response. Presented as the
+   * `X-StellarFlow-Session-Token` header on GET /api/checkout/:orderId to
+   * unlock the full session payload; without it the endpoint exposes only
+   * `{ orderId, status, expiresAt }`. Optional because orderIds are
+   * deliberately small MEMO_ID integers and stores created before this field
+   * existed have no token — such sessions always answer with the reduced
+   * payload. Not used as the payment memo (memos must stay small MEMO_ID
+   * integers); correlation remains `orderId`.
+   */
+  sessionToken?: string;
 }
 
 /**

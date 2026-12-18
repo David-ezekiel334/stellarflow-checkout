@@ -12,6 +12,12 @@
  *   8. Widget polls GET /api/checkout/:orderId and shows success
  *
  * Testnet by default. See .env.example to opt into mainnet.
+ *
+ * Environment-switched wiring (see .env.example for all options):
+ *   SESSION_STORE=memory|sqlite         — default: memory
+ *   PRICE_SOURCE=coingecko|reflector    — default: coingecko
+ *   WEBHOOK_URL + WEBHOOK_SECRET        — when both set, adds HTTP delivery alongside console log
+ *   ESCROW_DEFAULT_TIMEOUT_LEDGERS      — forwarded to escrow router (see escrow-router.ts)
  */
 
 import 'dotenv/config';
@@ -24,15 +30,21 @@ import {
   HorizonPaymentListener,
   FileCursorStore,
   CoinGeckoPriceSource,
+  ReflectorPriceSource,
   QuoteService,
+  NETWORK_PASSPHRASES,
   type StellarNetwork,
+  type PriceSource,
 } from '@stellarflow/core';
 import {
   InMemorySessionStore,
+  SqliteSessionStore,
+  SqliteIdempotencyStore,
   SessionManager,
   PaymentProcessor,
   createCheckoutRouter,
   createEscrowRouterFromEnv,
+  createHttpWebhookHandler,
 } from '@stellarflow/server';
 
 // ─── Config ───────────────────────────────────────────────────────────────────
@@ -50,8 +62,40 @@ if (!MERCHANT_ADDRESS_RAW || MERCHANT_ADDRESS_RAW.startsWith(PLACEHOLDER_PREFIX)
 }
 const MERCHANT_ADDRESS = MERCHANT_ADDRESS_RAW;
 const PORT = parseInt(process.env.PORT ?? '3000', 10);
-const ORIGIN_DOMAIN = process.env.ORIGIN_DOMAIN ?? `localhost:${PORT}`;
+// SEP-0007 origin_domain — unset by default.
+//
+// SEP-0007 requires a wallet that sees an origin_domain parameter to fetch
+// https://<origin_domain>/.well-known/stellar.toml and validate the network
+// passphrase recorded there before executing the payment. A localhost value
+// can never satisfy that lookup, so the parameter is only emitted when an
+// operator explicitly configures a real, HTTPS-reachable host here. The demo
+// serves the well-known file itself (see the route below) whenever this is set.
+const ORIGIN_DOMAIN = process.env.ORIGIN_DOMAIN;
 const QUOTE_TTL_MS = parseInt(process.env.QUOTE_TTL_MS ?? '180000', 10);
+
+// Opt-in market-checked USDC quoting (see QuoteServiceOptions.usdcMode).
+// 'pegged' (default) keeps USDC at exactly $1.00 with no market lookup — the
+// historical behaviour. 'market' prices USDC from the configured price source
+// and refuses to quote (PegDriftError → the checkout endpoint's existing 500
+// path) when the fetched price deviates from $1.00 by more than the drift
+// threshold below.
+const QUOTE_USDC_MODE_RAW = process.env.QUOTE_USDC_MODE ?? 'pegged';
+if (QUOTE_USDC_MODE_RAW !== 'pegged' && QUOTE_USDC_MODE_RAW !== 'market') {
+  console.error('QUOTE_USDC_MODE must be "pegged" or "market"');
+  process.exit(1);
+}
+const QUOTE_USDC_MODE = QUOTE_USDC_MODE_RAW as 'pegged' | 'market';
+const QUOTE_USDC_MAX_PEG_DRIFT_RAW = process.env.QUOTE_USDC_MAX_PEG_DRIFT ?? '0.02';
+const QUOTE_USDC_MAX_PEG_DRIFT = Number(QUOTE_USDC_MAX_PEG_DRIFT_RAW);
+if (!Number.isFinite(QUOTE_USDC_MAX_PEG_DRIFT) || QUOTE_USDC_MAX_PEG_DRIFT <= 0) {
+  console.error('QUOTE_USDC_MAX_PEG_DRIFT must be a positive number (dollars, e.g. 0.02)');
+  process.exit(1);
+}
+if (QUOTE_USDC_MODE === 'market') {
+  console.log(
+    `[quote] USDC market mode enabled (max peg drift $${QUOTE_USDC_MAX_PEG_DRIFT.toFixed(4)})`,
+  );
+}
 // Optional: restrict GET /api/sessions to Bearer token auth.
 // Leave unset in local dev to keep the endpoint open.
 const SESSIONS_API_KEY = process.env.SESSIONS_API_KEY;
@@ -72,22 +116,105 @@ if (NETWORK === 'mainnet') {
   console.warn('⚠️  MAINNET MODE — real funds will be transferred!');
 }
 
+function isLocalOriginDomain(domain: string): boolean {
+  const host = domain.replace(/^https?:\/\//, '').split(':')[0].toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host.startsWith('127.');
+}
+
+// SEP-0007 origin_domain sanity check: a localhost origin can never be
+// resolved by a wallet's stellar.toml lookup, and on mainnet that means the
+// wallet will refuse (or worse, be asked to trust) a request that can never
+// validate. Warn loudly rather than silently emitting a broken parameter.
+if (ORIGIN_DOMAIN && NETWORK === 'mainnet' && isLocalOriginDomain(ORIGIN_DOMAIN)) {
+  console.warn(
+    '⚠️  ORIGIN_DOMAIN is set to a localhost address while STELLAR_NETWORK=mainnet. ' +
+    'SEP-0007 wallets validate origin_domain by fetching ' +
+    'https://<origin-domain>/.well-known/stellar.toml, which a localhost value can ' +
+    'never satisfy. Set ORIGIN_DOMAIN to your public HTTPS host or unset it to omit ' +
+    'the parameter entirely.',
+  );
+}
+
+// ─── Session store selection (SESSION_STORE=memory|sqlite) ────────────────────
+
+const SESSION_STORE_MODE = process.env.SESSION_STORE ?? 'memory';
+const SQLITE_DB_PATH = process.env.SQLITE_DB_PATH ?? './stellarflow-sessions.db';
+
+let sessionStore: InMemorySessionStore | SqliteSessionStore;
+let sqliteIdempotencyStore: SqliteIdempotencyStore | undefined;
+
+if (SESSION_STORE_MODE === 'sqlite') {
+  sessionStore = new SqliteSessionStore(SQLITE_DB_PATH);
+  sqliteIdempotencyStore = new SqliteIdempotencyStore(SQLITE_DB_PATH);
+  console.log(`[store] Session store: SQLite (${SQLITE_DB_PATH})`);
+  console.log('[store] Idempotency store: SQLite (shared db)');
+} else {
+  sessionStore = new InMemorySessionStore();
+  console.log('[store] Session store: in-memory (default)');
+}
+
+// ─── Price source selection (PRICE_SOURCE=coingecko|reflector) ────────────────
+
+const PRICE_SOURCE_MODE = process.env.PRICE_SOURCE ?? 'coingecko';
+
+let priceSource: PriceSource;
+
+if (PRICE_SOURCE_MODE === 'reflector') {
+  const reflectorContractId = process.env.REFLECTOR_CONTRACT_ID;
+  if (!reflectorContractId) {
+    console.error(
+      'ERROR: PRICE_SOURCE=reflector requires REFLECTOR_CONTRACT_ID to be set.\n' +
+      '  Set the Reflector oracle contract address in your .env file.',
+    );
+    process.exit(1);
+  }
+  const reflectorRpcUrl = process.env.REFLECTOR_RPC_URL ?? process.env.SOROBAN_RPC_URL ?? (
+    NETWORK === 'mainnet'
+      ? 'https://soroban.stellar.org'
+      : 'https://soroban-testnet.stellar.org'
+  );
+  priceSource = new ReflectorPriceSource({
+    contractId: reflectorContractId,
+    rpcUrl: reflectorRpcUrl,
+    network: NETWORK,
+  });
+  console.log(`[price] Price source: Reflector (contract: ${reflectorContractId})`);
+} else {
+  priceSource = new CoinGeckoPriceSource();
+  console.log('[price] Price source: CoinGecko (default)');
+}
+
 // ─── Dependency wiring ────────────────────────────────────────────────────────
 
-const sessionStore = new InMemorySessionStore();
 const sessionManager = new SessionManager(sessionStore);
 
-// Webhook handler: in the demo we just log. Replace with HTTP POST to
-// your storefront's order management endpoint in production.
+// Console webhook handler: always active (logs all events).
 sessionManager.onWebhook((event) => {
   console.log(`[webhook] ${event.type}:`, JSON.stringify(event, (_, v) =>
     typeof v === 'bigint' ? v.toString() : v
   ));
 });
 
-const priceSource = new CoinGeckoPriceSource();
-const quoteService = new QuoteService(priceSource, { quoteTtlMs: QUOTE_TTL_MS });
-const paymentProcessor = new PaymentProcessor(sessionManager);
+// HTTP webhook handler: active when WEBHOOK_URL and WEBHOOK_SECRET are both set.
+const WEBHOOK_URL = process.env.WEBHOOK_URL;
+const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET;
+
+if (WEBHOOK_URL && WEBHOOK_SECRET) {
+  sessionManager.onWebhook(createHttpWebhookHandler({ url: WEBHOOK_URL, secret: WEBHOOK_SECRET }));
+  console.log(`[webhook] HTTP delivery enabled → ${WEBHOOK_URL}`);
+} else {
+  console.log('[webhook] HTTP delivery disabled (WEBHOOK_URL and WEBHOOK_SECRET not set)');
+}
+
+const quoteService = new QuoteService(priceSource, {
+  quoteTtlMs: QUOTE_TTL_MS,
+  usdcMode: QUOTE_USDC_MODE,
+  usdcMaxPegDrift: QUOTE_USDC_MAX_PEG_DRIFT,
+});
+const paymentProcessor = new PaymentProcessor(
+  sessionManager,
+  sqliteIdempotencyStore ? { idempotencyStore: sqliteIdempotencyStore } : {},
+);
 
 // ─── Horizon listener ─────────────────────────────────────────────────────────
 
@@ -192,6 +319,36 @@ app.use('/api', checkoutRouter);
 const escrowRouter = createEscrowRouterFromEnv(NETWORK, SESSIONS_API_KEY);
 app.use('/api', escrowRouter);
 
+// ─── SEP-0007 well-known stellar.toml ─────────────────────────────────────────
+
+// SEP-0007 requires a wallet that receives an origin_domain parameter to fetch
+// /.well-known/stellar.toml at that domain and check the NETWORK_PASSPHRASE
+// recorded there before executing the payment. The demo emits origin_domain only
+// when ORIGIN_DOMAIN is configured, and this route makes the demo itself satisfy
+// the lookup for local/manual verification. Built at request time so switching
+// STELLAR_NETWORK is reflected without a restart-level constant.
+//
+// TODO(demo-test-factory): once the demo app wiring is extracted into a testable
+// factory (tracked in the demo test-factory issue), assert this route's status,
+// content type, and NETWORK_PASSPHRASE line there instead of relying on the
+// manual curl verification recorded in CHANGELOG.md.
+app.get('/.well-known/stellar.toml', (_req, res) => {
+  const orgUrl = ORIGIN_DOMAIN
+    ? (ORIGIN_DOMAIN.startsWith('http') ? ORIGIN_DOMAIN : `https://${ORIGIN_DOMAIN}`)
+    : `http://localhost:${PORT}`;
+  const toml = [
+    `NETWORK_PASSPHRASE = "${NETWORK_PASSPHRASES[NETWORK]}"`,
+    'VERSION = "0.2.0"',
+    '',
+    '[DOCUMENTATION]',
+    'ORG_NAME = "StellarFlow Demo"',
+    `ORG_URL = "${orgUrl}"`,
+    '',
+  ].join('\n');
+  res.type('text/plain; charset=utf-8');
+  res.send(toml);
+});
+
 // Health check
 app.get('/health', (_req, res) => {
   res.json({
@@ -199,6 +356,9 @@ app.get('/health', (_req, res) => {
     network: NETWORK,
     merchant: MERCHANT_ADDRESS,
     quoteTtlMs: QUOTE_TTL_MS,
+    sessionStore: SESSION_STORE_MODE,
+    priceSource: PRICE_SOURCE_MODE,
+    usdcQuoteMode: QUOTE_USDC_MODE,
   });
 });
 
@@ -245,15 +405,23 @@ const server = app.listen(PORT, () => {
   `.trim());
 });
 
-// Graceful shutdown
+// Graceful shutdown — close any open stores alongside the sweep interval.
 process.on('SIGTERM', () => {
   clearInterval(sweepInterval);
   listener.stop();
+  if (SESSION_STORE_MODE === 'sqlite') {
+    (sessionStore as SqliteSessionStore).close();
+    sqliteIdempotencyStore?.close();
+  }
   server.close(() => process.exit(0));
 });
 process.on('SIGINT', () => {
   clearInterval(sweepInterval);
   listener.stop();
+  if (SESSION_STORE_MODE === 'sqlite') {
+    (sessionStore as SqliteSessionStore).close();
+    sqliteIdempotencyStore?.close();
+  }
   server.close(() => process.exit(0));
 });
 

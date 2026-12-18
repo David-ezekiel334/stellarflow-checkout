@@ -38,6 +38,7 @@ import {
   NETWORK_PASSPHRASES,
 } from '@stellarflow/core';
 import type { SessionManager } from './session-manager';
+import { timingSafeEqualStrings } from './auth';
 import { buildPaymentTx } from './tx-builder';
 
 export interface CheckoutRouterOptions {
@@ -116,6 +117,11 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
       res.status(201).json({
         orderId: session.orderId.toString(),
         status: session.status,
+        // Capability handed to the caller exactly once: presenting it as the
+        // X-StellarFlow-Session-Token header on the status endpoint unlocks the
+        // full session payload. OrderIds are small sequential MEMO_ID integers,
+        // so the payload itself cannot be gated by the orderId.
+        sessionToken: session.sessionToken,
         quote: {
           cryptoAmount: quote.cryptoAmount,
           assetCode: quote.assetCode,
@@ -163,14 +169,37 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
         session = { ...session, status: 'expired' };
       }
 
-      res.json({
-        orderId: session.orderId.toString(),
-        status: session.status,
-        label: session.label,
-        expiresAt: new Date(session.expiresAt).toISOString(),
-        asset: session.asset,
-        amount: session.amount,
-      });
+      // Session-token gate: orderIds are small sequential MEMO_ID integers, so
+      // an unauthenticated caller can enumerate /api/checkout/1, /2, ... and
+      // would otherwise read every order's label, asset, and amount. Only a
+      // request carrying the per-session token (handed out once in the POST
+      // /api/checkout response) receives the full payload; a tokenless or
+      // wrong-token poll still gets orderId/status/expiresAt with HTTP 200 so
+      // simple polling clients keep working and enumeration learns nothing
+      // beyond status transitions of guessable ids. The widget is unaffected —
+      // it renders label and amounts from the creation response, not from here.
+      const tokenHeader = req.headers['x-stellarflow-session-token'];
+      const authorized =
+        typeof tokenHeader === 'string' &&
+        !!session.sessionToken &&
+        timingSafeEqualStrings(session.sessionToken, tokenHeader);
+
+      res.json(
+        authorized
+          ? {
+              orderId: session.orderId.toString(),
+              status: session.status,
+              label: session.label,
+              expiresAt: new Date(session.expiresAt).toISOString(),
+              asset: session.asset,
+              amount: session.amount,
+            }
+          : {
+              orderId: session.orderId.toString(),
+              status: session.status,
+              expiresAt: new Date(session.expiresAt).toISOString(),
+            },
+      );
     } catch (err) {
       console.error('[checkout] GET /checkout/:orderId error:', err);
       res.status(500).json({ error: 'Internal server error' });

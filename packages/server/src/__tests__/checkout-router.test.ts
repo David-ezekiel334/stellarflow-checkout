@@ -141,6 +141,17 @@ describe('POST /api/checkout', () => {
     expect(res.body.payment.destination).toBe(MERCHANT);
   });
 
+  it('returns a 64-hex-character sessionToken in the 201 response', async () => {
+    const { app } = buildApp();
+
+    const res = await request(app)
+      .post('/api/checkout')
+      .send({ fiatAmount: 10, assetCode: 'XLM' })
+      .expect(201);
+
+    expect(res.body.sessionToken).toMatch(/^[0-9a-f]{64}$/);
+  });
+
   it('creates a USDC session correctly', async () => {
     const { app } = buildApp();
 
@@ -268,9 +279,73 @@ describe('GET /api/checkout/:orderId', () => {
 
     expect(res.body.orderId).toBe(orderId);
     expect(res.body.status).toBe('pending');
-    expect(res.body.asset).toBeDefined();
-    expect(res.body.amount).toBeDefined();
     expect(res.body.expiresAt).toBeDefined();
+  });
+
+  it('returns only orderId, status, and expiresAt without a session token header', async () => {
+    const { app } = buildApp();
+
+    const create = await request(app)
+      .post('/api/checkout')
+      .send({ fiatAmount: 10, assetCode: 'XLM', label: 'Digital Download #42' })
+      .expect(201);
+
+    const res = await request(app)
+      .get(`/api/checkout/${create.body.orderId}`)
+      .expect(200);
+
+    // Public fields are present...
+    expect(res.body.orderId).toBe(create.body.orderId);
+    expect(res.body.status).toBe('pending');
+    expect(typeof res.body.expiresAt).toBe('string');
+    // ...and the enumerable order contents are absent, so enumerating the
+    // sequential orderIds learns nothing beyond status transitions.
+    expect(res.body).not.toHaveProperty('label');
+    expect(res.body).not.toHaveProperty('asset');
+    expect(res.body).not.toHaveProperty('amount');
+    expect(res.body).not.toHaveProperty('sessionToken');
+  });
+
+  it('returns the full field set when the session token header matches', async () => {
+    const { app } = buildApp();
+
+    const create = await request(app)
+      .post('/api/checkout')
+      .send({ fiatAmount: 10, assetCode: 'XLM', label: 'Digital Download #42' })
+      .expect(201);
+
+    const res = await request(app)
+      .get(`/api/checkout/${create.body.orderId}`)
+      .set('X-StellarFlow-Session-Token', create.body.sessionToken)
+      .expect(200);
+
+    expect(res.body.orderId).toBe(create.body.orderId);
+    expect(res.body.status).toBe('pending');
+    expect(res.body.label).toBe('Digital Download #42');
+    expect(res.body.asset).toEqual({ code: 'XLM' });
+    expect(res.body.amount).toBeDefined();
+    expect(typeof res.body.expiresAt).toBe('string');
+  });
+
+  it('returns only the public status fields when the session token header is wrong', async () => {
+    const { app } = buildApp();
+
+    const create = await request(app)
+      .post('/api/checkout')
+      .send({ fiatAmount: 10, assetCode: 'XLM', label: 'Wrong Token Probe' })
+      .expect(201);
+
+    const res = await request(app)
+      .get(`/api/checkout/${create.body.orderId}`)
+      .set('X-StellarFlow-Session-Token', '0'.repeat(64))
+      .expect(200);
+
+    expect(res.body.orderId).toBe(create.body.orderId);
+    expect(res.body.status).toBe('pending');
+    expect(res.body.expiresAt).toBeDefined();
+    expect(res.body).not.toHaveProperty('label');
+    expect(res.body).not.toHaveProperty('asset');
+    expect(res.body).not.toHaveProperty('amount');
   });
 
   it('returns 404 for an unknown orderId', async () => {

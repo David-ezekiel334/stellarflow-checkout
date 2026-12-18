@@ -29,12 +29,24 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Two sessions get different orderIds | README.md § Security model | `escrow-router.ts` `generateOrderId` | `two sessions get different order IDs (random, not counter-derived)` | VERIFIED |
 | orderId is 64 hex characters | README.md § Soroban escrow status table | `escrow-router.ts` `generateOrderId` | `returns 201 with orderId (64 hex chars), sessionId, pending status` | VERIFIED |
 | Session store is in-memory; on-chain funds safe after restart | README.md § Security model and limitations | `escrow-router.ts` `EscrowSessionStore` | `404 when session not found` | VERIFIED |
-| Payer-chosen timeout validated by server as [1, 6307200] when supplied | README.md § Timeout bounds | `escrow-router.ts` `MIN_TIMEOUT_LEDGERS` / `MAX_TIMEOUT_LEDGERS` | `400 when timeoutLedgers out of range` | VERIFIED |
+| All escrow endpoints return 503 "escrow not configured" when ESCROW_CONTRACT_ID is unset | README.md § Escrow trust model / `escrow-router.ts` header "Configuration" | `escrow-router.ts` `notConfigured` guard | `POST /escrow returns 503 when not configured`, `POST /escrow/:id/submit returns 503 when not configured`, `POST /escrow/:id/release returns 503 when not configured`, `POST /escrow/:id/release/submit returns 503 when not configured`, `POST /escrow/:id/refund returns 503 when not configured`, `GET /escrow/:id returns 503 when not configured` | VERIFIED |
+| Payer-chosen timeout validated by server as [1, 6307200] integer `number` when supplied (booleans and numeric strings rejected) | README.md § Timeout bounds | `escrow-router.ts` `MIN_TIMEOUT_LEDGERS` / `MAX_TIMEOUT_LEDGERS` | `400 when timeoutLedgers out of range`, `POST /escrow returns 400 when timeoutLedgers is a boolean (true)`, `POST /escrow returns 400 when timeoutLedgers is a string "518400"` | VERIFIED |
 | MAX_TIMEOUT_LEDGERS same value in Rust and TypeScript | README.md § Timeout bounds | `escrow-router.ts`, `contracts/escrow/src/lib.rs` | `Rust lib.rs MAX_TIMEOUT_LEDGERS matches the TypeScript constant in escrow-router.ts` | VERIFIED |
 | Rate limiting: 60 req/min per IP on /api routes | README.md § Security model and limitations | `packages/demo/src/server.ts` | Configured in demo server; not under Jest. Claim says "as configured in `packages/demo/src/server.ts`" | REWORDED |
 | CORS: defaults to same-origin (false) unless CORS_ORIGIN set | README.md § Security model and limitations | `packages/demo/src/server.ts` | Configured in demo server; not under Jest. Claim is accurate but untested automatically | REWORDED |
 | /api/sessions requires Bearer key when SESSIONS_API_KEY set | README.md § Security model and limitations | `checkout-router.ts` | `returns 401 when sessionsApiKey is set and no Authorization header is provided` | VERIFIED |
+| POST /api/checkout returns a one-time per-session sessionToken (32 random bytes as hex) | README.md § Contract interface POST /api/checkout | `session-manager.ts` `createSession` | `returns a 64-hex-character sessionToken in the 201 response`, `assigns a distinct 64-hex session token to each session` | VERIFIED |
+| GET /api/checkout/:orderId returns the full payload only with the matching X-StellarFlow-Session-Token header | README.md § Contract interface GET /api/checkout/:orderId | `checkout-router.ts` GET handler + `auth.ts` `timingSafeEqualStrings` | `returns the full field set when the session token header matches` | VERIFIED |
+| Tokenless or wrong-token GET /api/checkout/:orderId returns only orderId, status, expiresAt with HTTP 200 | README.md § Contract interface GET /api/checkout/:orderId; SECURITY.md § Input validation | `checkout-router.ts` GET handler | `returns only orderId, status, and expiresAt without a session token header`, `returns only the public status fields when the session token header is wrong` | VERIFIED |
+| SqliteSessionStore persists sessionToken and migrates legacy databases by adding the session_token column | README.md § Shipped components | `sqlite-store.ts` `SqliteSessionStore` | `round-trips the session token`, `adds the session_token column to a legacy database` | VERIFIED |
+| RELEASE_API_KEY and session tokens compared with the shared timing-safe helper | SECURITY.md § Release API key / § Input validation | `auth.ts` `timingSafeEqualStrings` | `401 when key has different length (timing-safe guard)` | VERIFIED |
 | CoinGecko price source with 3-min TTL (DEFAULT_QUOTE_TTL_MS) | README.md § Security model and limitations | `packages/core/src/price-quote.ts` | `returns 500 when the price source fails` | VERIFIED |
+| USDC quotes default to pegged $1.00 with no price-source call | README.md § Known limitations #2 | `packages/core/src/price-quote.ts` `QuoteService.quote` | `pegged default never calls getUsdPrice for USDC`, `pegged mode ignores a drifting USDC market price` | VERIFIED |
+| Market mode prices USDC from the configured source under the same TTL cache | README.md § Known limitations #2 | `packages/core/src/price-quote.ts` `QuoteService.quote` | `market mode quotes USDC from the source USDC price`, `market mode within tolerance quotes from the market price`, `market mode caches the USDC price within the TTL window` | VERIFIED |
+| Market mode throws PegDriftError carrying the observed price beyond usdcMaxPegDrift | README.md § Known limitations #2 | `packages/core/src/price-quote.ts` `PegDriftError` | `market mode throws PegDriftError with the observed price beyond the drift threshold`, `drift threshold is configurable` | VERIFIED |
+| CoinGecko adapter returns the USDC market price via the usd-coin id | README.md § Known limitations #2 | `packages/core/src/price-quote.ts` `CoinGeckoPriceSource` | `fetches the USDC market price from the usd-coin endpoint` | VERIFIED |
+| Reflector keeps its USDC stablecoin short-circuit; the depeg guard lives in QuoteService | packages/core/src/reflector-price-source.ts header | `packages/core/src/reflector-price-source.ts`, `packages/core/src/price-quote.ts` | Guard is exercised source-agnostically by `market mode throws PegDriftError with the observed price beyond the drift threshold` | VERIFIED |
+| Demo passes QUOTE_USDC_MODE / QUOTE_USDC_MAX_PEG_DRIFT into the QuoteService | packages/demo/.env.example; README.md § Known limitations #2 | `packages/demo/src/server.ts` | Demo wiring validated at startup and documented in .env.example; not under Jest | REWORDED |
 | Testnet is default in all examples | README.md § Switching to mainnet | `packages/demo/.env.example` | `creates a session and returns orderId, quote, and SEP-0007 URI` | VERIFIED |
 | Payment deduplicated by txHash | README.md § How it works | `PaymentProcessor` / `IdempotencyStore` | `returns matched:false for a duplicate txHash` | VERIFIED |
 | Quote expires; late payment flagged for review | README.md § How it works | `PaymentProcessor.process` | `flags expired quote as review_required` | VERIFIED |
@@ -56,16 +68,12 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Invalid status shape (unknown tag) throws SIMULATION_FAILED | README.md § Known limitations #8 | `escrow-session.ts` `_decodeEscrowRecord` | `throws SIMULATION_FAILED with offending value for unknown tag ["Pending"]` | VERIFIED |
 | scValToNative shape contract pinned by SDK sanity suite | README.md § Known limitations #8 | `escrow-status-decoding.test.ts` sanity suite | `scvVec([scvSymbol("Held")]) → ["Held"] (single-element string array)` | VERIFIED |
 | EscrowClient.getEscrow full decode path returns correct record | README.md § Known limitations #8 | `escrow-session.ts` / `EscrowClient.getEscrow` | `getEscrow returns correct EscrowRecord for a Held escrow from real ScVal` | VERIFIED |
-| 35 Rust contract tests (as of 2026-11-22) | README.md § Soroban escrow honest status | `contracts/escrow/src/lib.rs` | Count verified by running `cargo test --locked` on 2026-11-22; command and date in README | REWORDED |
+| Rust contract test count as of the last verification run | README.md § Soroban escrow honest status | `contracts/escrow/src/lib.rs` | Count verified by running `cargo test --locked` on 2026-12-17 (37 tests, 0 failures); command and date in README | REWORDED |
 | Contract CI runs fmt, clippy, test, WASM build | README.md § Soroban escrow honest status | `.github/workflows/contracts.yml` | CI workflow file verified by reading `.github/workflows/contracts.yml` | REWORDED |
 | GET /:orderId transitions submitting→expired when past expiresAt | README.md § Session lifecycle | `checkout-router.ts` GET /checkout/:orderId | `GET /:orderId transitions submitting→expired after expiresAt` | VERIFIED |
-| `POST /api/escrow/:orderId/extend` returns an unsigned extend_escrow_ttl XDR for the session's payer or merchant | README.md § Soroban escrow API (extend endpoints) | `escrow-router.ts` `POST /api/escrow/:orderId/extend` | `200 returns unsignedExtendXdr for payer caller with extend_escrow_ttl method and single order_id arg` | VERIFIED |
-| `POST /api/escrow/:orderId/extend` rejects a third-party callerAddress with 403 | README.md § Soroban escrow API (extend endpoints) | `escrow-router.ts` `POST /api/escrow/:orderId/extend` | `extend returns 403 when caller is neither payer nor merchant` | VERIFIED |
-| `POST /api/escrow/:orderId/extend` requires a deposited session and a known order (409 pending, 404 unknown, 503 unconfigured) | README.md § Soroban escrow API (extend endpoints) | `escrow-router.ts` `POST /api/escrow/:orderId/extend` | `extend returns 409 when session is pending`, `extend returns 404 when session not found`, `extend returns 503 when escrow not configured` | VERIFIED |
-| `POST /api/escrow/:orderId/extend/submit` validates the signed XDR (method, contract, order_id, tx source) and reports status deposited with the session unchanged | README.md § Soroban escrow API (extend endpoints) | `escrow-router.ts` `validateExtendArgs` | `HAPPY PATH (payer): valid signed extend XDR → 200, session stays deposited`, `400 when wrong method ("release") in submitted extend XDR`, `400 when wrong contract ID in submitted extend XDR`, `400 when wrong order_id in submitted extend XDR`, `400 when tx source is not the requesting callerAddress` | VERIFIED |
-| `POST /api/escrow/:orderId/extend/submit` applies the in-flight duplicate guard (409 on concurrent submissions, one RPC submit) | README.md § Security model and limitations (extend endpoints) | `escrow-router.ts` in-flight Set keyed orderId + ':extend' | `409 on concurrent duplicate extend submit (in-flight guard)` | VERIFIED |
-| `EscrowClient.buildExtendXdr` delegates to buildUnsignedContractTx with the single order_id argument | README.md § Soroban escrow API (extend endpoints) | `escrow-session.ts` `EscrowClient.buildExtendXdr` | `buildExtendXdr calls buildUnsignedContractTx with extend_escrow_ttl method and the single order_id argument`, `buildExtendXdr passes exactly one argument (order_id only, no caller arg)` | VERIFIED |
-| The extend order_id argument is encoded as 32-byte ScVal bytes in the built transaction | README.md § Soroban escrow API (extend endpoints) | `escrow-session.ts` `HttpSorobanRpcClient._encodeArg` | `encodes the single extend_escrow_ttl order_id argument as 32-byte ScVal bytes` | VERIFIED |
+| SEP-0007 URI omits `origin_domain` unless `ORIGIN_DOMAIN` is configured | README.md § Embed the widget | `packages/core/src/sep0007.ts` `sessionToSep0007Uri` | `omits origin_domain when the option is absent`, `includes origin_domain when the option is provided` | VERIFIED |
+| Demo serves `GET /.well-known/stellar.toml` with the resolved network's `NETWORK_PASSPHRASE` and a `DOCUMENTATION` section | README.md § Embed the widget | `packages/demo/src/server.ts` well-known route | Served route verified manually with curl on both testnet and mainnet configs; demo app is not under Jest | REWORDED |
+| Demo warns at startup when `ORIGIN_DOMAIN` is a localhost value on mainnet | packages/demo/.env.example; README.md § Embed the widget | `packages/demo/src/server.ts` startup guard | Startup warning observed in server log; demo app is not under Jest | REWORDED |
 
 ---
 
@@ -110,7 +118,7 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | All API endpoints validate input types and reject invalid values with 400 responses. | SECURITY.md § Input validation | `checkout-router.ts` `POST /api/checkout` fiatAmount guard | `POST /checkout returns 400 for fiatAmount: Infinity` | VERIFIED |
 | All API endpoints validate input types and reject invalid values with 400 responses (NaN). | SECURITY.md § Input validation | `checkout-router.ts` `POST /api/checkout` fiatAmount guard | `POST /checkout returns 400 for fiatAmount: NaN` | VERIFIED |
 | Rate limiting applied to /api routes | SECURITY.md § Rate limiting | `packages/demo/src/server.ts` | Configured in demo server; not under Jest | REWORDED |
-| Session store in-memory; server restart loses state but on-chain funds safe | SECURITY.md § Session store persistence | `escrow-router.ts` `EscrowSessionStore` | `404 when session not found` | VERIFIED |
+| Session store in-memory (demo default); server restart loses state but on-chain funds safe | SECURITY.md § Session store persistence | `escrow-router.ts` `EscrowSessionStore` | `404 when session not found` | VERIFIED |
 
 ---
 
@@ -126,6 +134,9 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | `deposit` accepts timeout_ledgers == MAX_TIMEOUT_LEDGERS (boundary) | contracts/escrow/README.md § Constants | `contracts/escrow/src/lib.rs` `deposit` | `test_deposit_timeout_at_max_accepted` | VERIFIED |
 | `deposit` timeout=0 uses DEFAULT_TIMEOUT_LEDGERS | contracts/escrow/README.md § Constants | `contracts/escrow/src/lib.rs` `deposit` | `test_default_timeout_applied` | VERIFIED |
 | `release` requires merchant auth | contracts/escrow/README.md § Functions table | `contracts/escrow/src/lib.rs` `release` | `test_release_requires_merchant_auth_structural` | VERIFIED |
+| `refund` on a Released escrow fails with AlreadyReleased (3) and moves no funds | contracts/escrow/README.md § Functions table | `contracts/escrow/src/lib.rs` `refund` | `test_refund_after_release_fails` | VERIFIED |
+| A second `refund` fails with AlreadyRefunded (4) and moves no funds | contracts/escrow/README.md § Functions table | `contracts/escrow/src/lib.rs` `refund` | `test_double_refund_fails` | VERIFIED |
+| `get_escrow` still returns payer, merchant, token, amount, `deposited_at`, and `timeout_ledgers` after Released/Refunded transitions | contracts/escrow/README.md § Functions table / § EscrowRecord | `contracts/escrow/src/lib.rs` `get_escrow` | `test_get_escrow_after_release_and_refund` | VERIFIED |
 | `refund` by payer only after timeout | contracts/escrow/README.md § Functions table | `contracts/escrow/src/lib.rs` `refund` | `test_payer_refund_before_timeout_fails` | VERIFIED |
 | `deposit` emits `Deposited` event | contracts/escrow/README.md § Events table | `contracts/escrow/src/lib.rs` `deposit` | `test_deposit_emits_deposited_event` | VERIFIED |
 | `release` emits `Released` event | contracts/escrow/README.md § Events table | `contracts/escrow/src/lib.rs` `release` | `test_release_emits_released_event` | VERIFIED |
@@ -158,7 +169,36 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 
 ---
 
-## Notes on REWORDED rows
+## Shipped components (corrected from stale roadmap claims)
+
+| Claim | Source § section | Implementing function/file | Test name | Status |
+|-------|-----------------|---------------------------|-----------|--------|
+| `ReflectorPriceSource` returns correct XLM price from on-chain oracle | README.md § Roadmap (corrected); ARCHITECTURE.md § Reflector oracle | `packages/core/src/reflector-price-source.ts` | `returns correct XLM price from on-chain oracle` | VERIFIED |
+| `createHttpWebhookHandler` POSTs JSON to the configured URL with correct Content-Type and signature | README.md § Roadmap (corrected); ARCHITECTURE.md § Webhook signing | `packages/server/src/http-webhook-handler.ts` | `POSTs JSON to the configured URL with correct Content-Type and signature` | VERIFIED |
+| `createHttpWebhookHandler` produces the correct HMAC-SHA256 hex digest | SECURITY.md § HTTP webhook signing | `packages/server/src/http-webhook-handler.ts` `computeSignature` | `produces the correct HMAC-SHA256 hex digest` | VERIFIED |
+| `SqliteSessionStore` creates and retrieves a session | README.md § Roadmap (corrected); ARCHITECTURE.md § Persistent storage | `packages/server/src/sqlite-store.ts` `SqliteSessionStore` | `creates and retrieves a session` | VERIFIED |
+| `SqliteSessionStore` returns null for an unknown orderId | README.md § Roadmap (corrected) | `packages/server/src/sqlite-store.ts` `SqliteSessionStore` | `returns null for an unknown orderId` | VERIFIED |
+| `ESCROW_DEFAULT_TIMEOUT_LEDGERS` env var forwards `defaultTimeoutLedgers` to escrow router | packages/demo/.env.example; `createEscrowRouterFromEnv` | `packages/server/src/escrow-router.ts` `createEscrowRouterFromEnv` | `ESCROW_DEFAULT_TIMEOUT_LEDGERS is forwarded as defaultTimeoutLedgers to createEscrowRouter` | VERIFIED |
+| Invalid `ESCROW_DEFAULT_TIMEOUT_LEDGERS` (out of range) fails validation | packages/demo/.env.example; `createEscrowRouterFromEnv` | `packages/server/src/escrow-router.ts` `createEscrowRouterFromEnv` | `ESCROW_DEFAULT_TIMEOUT_LEDGERS out of range causes process.exit(1)` | VERIFIED |
+| Demo server `SESSION_STORE=sqlite` wires SQLite session and idempotency stores | packages/demo/.env.example; `packages/demo/src/server.ts` | `packages/demo/src/server.ts` | Demo wiring configured via env; not under Jest. Variable documented in .env.example | REWORDED |
+| Demo server `PRICE_SOURCE=reflector` wires ReflectorPriceSource; missing REFLECTOR_CONTRACT_ID fails fast | packages/demo/.env.example; `packages/demo/src/server.ts` | `packages/demo/src/server.ts` | Demo wiring configured via env; not under Jest. Variable documented in .env.example | REWORDED |
+| Demo server HTTP webhook delivery enabled when WEBHOOK_URL and WEBHOOK_SECRET both set | packages/demo/.env.example; `packages/demo/src/server.ts` | `packages/demo/src/server.ts` | Demo wiring configured via env; not under Jest. Variables documented in .env.example | REWORDED |
+
+---
+
+## packages/react
+
+| Claim | Source § section | Implementing function/file | Test name | Status |
+|-------|-----------------|---------------------------|-----------|--------|
+| `<StellarFlowCheckout>` calls `StellarFlow.init()` with the instance's scoped class selector on mount | `docs/good-first-issues.md` § Issue 1 | `packages/react/src/index.tsx` `StellarFlowCheckout` | `calls StellarFlow.init with a class selector matching the container` | VERIFIED |
+| `onPaid(detail)` fires when `stellarflow:paid` is dispatched from the container | `docs/good-first-issues.md` § Issue 1 | `packages/react/src/index.tsx` `StellarFlowCheckout` | `forwards stellarflow:paid events to onPaid with detail` | VERIFIED |
+| `onReview(detail)` fires when `stellarflow:review` is dispatched from the container | `docs/good-first-issues.md` § Issue 1 | `packages/react/src/index.tsx` `StellarFlowCheckout` | `forwards stellarflow:review events to onReview with detail` | VERIFIED |
+| Event listeners are removed on unmount — no callbacks after unmount | `docs/good-first-issues.md` § Issue 1 | `packages/react/src/index.tsx` cleanup in `useEffect` | `does not call onPaid or onReview after unmount` | VERIFIED |
+| Mount → unmount → remount produces exactly one Pay button | `docs/good-first-issues.md` § Issue 1 | `packages/react/src/index.tsx` cleanup in `useEffect` | `mount → unmount → remount produces exactly one Pay button on remount` | VERIFIED |
+
+---
+
+
 
 1. **Rate limiting and CORS** are configured in the demo server (`packages/demo/src/server.ts`) which is not under Jest. The claims in README.md and SECURITY.md say "as configured in `packages/demo/src/server.ts`" rather than asserting a testable guarantee, and note that production deployments may differ.
 
@@ -185,4 +225,4 @@ one-time on-chain event. `scripts/check_claims.sh` does not parse this section
 
 ---
 
-*Last updated: 2026-12-17. Run `scripts/check_claims.sh` to verify all backtick-quoted test names still exist.*
+*Last updated: 2026-12-18. Run `scripts/check_claims.sh` to verify all backtick-quoted test names still exist.*

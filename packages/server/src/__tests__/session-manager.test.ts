@@ -156,6 +156,23 @@ describe('SessionManager.createSession', () => {
     });
     expect(s.label).toBe('Digital Comic Pack');
   });
+
+  it('assigns a distinct 64-hex session token to each session', async () => {
+    const { manager } = makeManager();
+    const s1 = await createSession(manager);
+    const s2 = await createSession(manager);
+
+    expect(s1.sessionToken).toMatch(/^[0-9a-f]{64}$/);
+    expect(s2.sessionToken).toMatch(/^[0-9a-f]{64}$/);
+    expect(s1.sessionToken).not.toBe(s2.sessionToken);
+  });
+
+  it('persists the session token through the store', async () => {
+    const { manager } = makeManager();
+    const created = await createSession(manager);
+    const fetched = await manager.getSession(created.orderId);
+    expect(fetched!.sessionToken).toBe(created.sessionToken);
+  });
 });
 
 // ─── SessionManager.getSession / listSessions ─────────────────────────────────

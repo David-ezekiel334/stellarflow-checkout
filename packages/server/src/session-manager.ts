@@ -23,6 +23,7 @@ import type {
   Asset,
   StellarNetwork,
 } from '@stellarflow/core';
+import { randomBytes } from 'crypto';
 
 // ─── Store interface ──────────────────────────────────────────────────────────
 
@@ -112,6 +113,11 @@ export class SessionManager {
       expiresAt: input.expiresAt,
       status: 'pending',
       network: input.network,
+      // orderIds are small sequential MEMO_ID integers, so the session payload
+      // (label, asset, amount) cannot be gated by the orderId itself. A per-
+      // session random token is the capability that unlocks the full payload
+      // on the status endpoint; it is never used on-chain.
+      sessionToken: randomBytes(32).toString('hex'),
     };
     await this.store.create(session);
     return session;

@@ -38,8 +38,13 @@ import type { CheckoutSession, PaymentStatus, Asset, StellarNetwork } from '@ste
  *     destination TEXT NOT NULL,
  *     expires_at INTEGER NOT NULL,  -- Unix milliseconds
  *     status     TEXT NOT NULL,
- *     network    TEXT NOT NULL
+ *     network    TEXT NOT NULL,
+ *     session_token TEXT  -- 64-hex per-session capability; NULL for legacy rows
  *   )
+ *
+ * Databases created by older versions are migrated in place: a PRAGMA
+ * table_info check adds the session_token column with
+ * ALTER TABLE sessions ADD COLUMN session_token TEXT when it is missing.
  */
 export class SqliteSessionStore implements SessionStore {
   private readonly db: Database.Database;
@@ -56,17 +61,34 @@ export class SqliteSessionStore implements SessionStore {
         destination TEXT NOT NULL,
         expires_at  INTEGER NOT NULL,
         status      TEXT NOT NULL,
-        network     TEXT NOT NULL
+        network     TEXT NOT NULL,
+        session_token TEXT
       )
     `);
+    this.migrateSessionTokenColumn();
+  }
+
+  /**
+   * In-place migration for databases created before session_token existed.
+   * CREATE TABLE IF NOT EXISTS does not alter an existing table, so the column
+   * is added explicitly when the pragma reports it missing.
+   */
+  private migrateSessionTokenColumn(): void {
+    const columns = this.db
+      .prepare('PRAGMA table_info(sessions)')
+      .all() as Array<{ name: string }>;
+    const hasTokenColumn = columns.some((c) => c.name === 'session_token');
+    if (!hasTokenColumn) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN session_token TEXT');
+    }
   }
 
   async create(session: CheckoutSession): Promise<void> {
     const issuer = session.asset.code === 'USDC' ? (session.asset as { code: 'USDC'; issuer: string }).issuer : null;
     this.db.prepare(`
       INSERT OR REPLACE INTO sessions
-        (order_id, label, asset_code, asset_issuer, amount, destination, expires_at, status, network)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (order_id, label, asset_code, asset_issuer, amount, destination, expires_at, status, network, session_token)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       session.orderId.toString(),
       session.label,
@@ -77,6 +99,7 @@ export class SqliteSessionStore implements SessionStore {
       session.expiresAt,
       session.status,
       session.network,
+      session.sessionToken ?? null,
     );
   }
 
@@ -115,6 +138,7 @@ function rowToSession(row: Record<string, unknown>): CheckoutSession {
     expiresAt: row['expires_at'] as number,
     status: row['status'] as PaymentStatus,
     network: row['network'] as StellarNetwork,
+    sessionToken: (row['session_token'] as string | null) ?? undefined,
   };
 }
 

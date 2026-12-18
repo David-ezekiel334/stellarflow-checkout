@@ -702,6 +702,121 @@ mod tests {
         assert_eq!(err, EscrowError::AlreadyRefunded);
     }
 
+    /// refund() on an escrow that is already Released must fail with AlreadyReleased (3),
+    /// and the failed call must not move funds — the merchant keeps the released
+    /// amount and the contract still holds nothing.
+    #[test]
+    fn test_refund_after_release_fails() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+        let token_client = token::Client::new(&env, &token_addr);
+
+        // Deposit with a 100-ledger timeout, then release to the merchant.
+        let oid = order_id(&env, 80);
+        client.deposit(&payer, &merchant, &500, &token_addr, &oid, &100);
+        client.release(&oid);
+
+        // Advance past the payer unlock ledger so the only remaining guard that can
+        // reject this call is the terminal-status check.
+        env.ledger().set_sequence_number(101);
+
+        let err = client.try_refund(&oid, &payer).unwrap_err().unwrap();
+        assert_eq!(err, EscrowError::AlreadyReleased);
+
+        // The failed refund moved nothing: the merchant keeps the released funds.
+        assert_eq!(token_client.balance(&merchant), 500);
+        assert_eq!(token_client.balance(&contract_id), 0);
+        assert_eq!(token_client.balance(&payer), 500);
+    }
+
+    /// A second refund() call after a successful refund must fail with
+    /// AlreadyRefunded (4), again without moving any funds.
+    #[test]
+    fn test_double_refund_fails() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+        let token_client = token::Client::new(&env, &token_addr);
+
+        let oid = order_id(&env, 81);
+        client.deposit(&payer, &merchant, &400, &token_addr, &oid, &0);
+        client.refund(&oid, &merchant);
+
+        // Second refund attempt — by the merchant again — must be rejected.
+        let err = client.try_refund(&oid, &merchant).unwrap_err().unwrap();
+        assert_eq!(err, EscrowError::AlreadyRefunded);
+
+        // Balances unchanged by the failed second call.
+        assert_eq!(token_client.balance(&payer), 1_000);
+        assert_eq!(token_client.balance(&merchant), 0);
+        assert_eq!(token_client.balance(&contract_id), 0);
+    }
+
+    /// get_escrow() must still return the full record after a terminal transition:
+    /// payer, merchant, token, amount, deposited_at, and timeout_ledgers stay intact
+    /// with only the status flipped to Released/Refunded. Protects against a future
+    /// change that clears or mutates storage on terminal transitions.
+    #[test]
+    fn test_get_escrow_after_release_and_refund() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+
+        // Deposit both escrows at a known ledger with an explicit timeout so
+        // deposited_at and timeout_ledgers can be asserted exactly.
+        env.ledger().set_sequence_number(5);
+        let released_oid = order_id(&env, 82);
+        client.deposit(&payer, &merchant, &300, &token_addr, &released_oid, &100);
+        let refunded_oid = order_id(&env, 83);
+        client.deposit(&payer, &merchant, &200, &token_addr, &refunded_oid, &100);
+
+        client.release(&released_oid);
+        client.refund(&refunded_oid, &merchant);
+
+        let released = client.get_escrow(&released_oid);
+        assert_eq!(released.status, EscrowStatus::Released);
+        assert_eq!(released.payer, payer);
+        assert_eq!(released.merchant, merchant);
+        assert_eq!(released.token, token_addr);
+        assert_eq!(released.amount, 300);
+        assert_eq!(released.deposited_at, 5);
+        assert_eq!(released.timeout_ledgers, 100);
+
+        let refunded = client.get_escrow(&refunded_oid);
+        assert_eq!(refunded.status, EscrowStatus::Refunded);
+        assert_eq!(refunded.payer, payer);
+        assert_eq!(refunded.merchant, merchant);
+        assert_eq!(refunded.token, token_addr);
+        assert_eq!(refunded.amount, 200);
+        assert_eq!(refunded.deposited_at, 5);
+        assert_eq!(refunded.timeout_ledgers, 100);
+    }
+
     // ─── Payer-initiated refund before timeout must fail ──────────────────
 
     /// Payer-initiated refund BEFORE timeout → must fail with TimeoutNotElapsed
@@ -1330,11 +1445,15 @@ mod tests {
             ttl_after_extend >= ttl_after_deposit,
             "extend_escrow_ttl must not decrease TTL"
         );
-        // The bump target is TTL_EXTEND_TO; in the test environment max_ttl is
-        // large enough that the extension reaches TTL_EXTEND_TO exactly.
+        // The bump target is TTL_EXTEND_TO, clamped by env.storage().max_ttl().
+        // extend_ttl() can only set live_until to max_ttl - 1, so the reachable
+        // ceiling in this Env is min(TTL_EXTEND_TO, max_ttl - 1) — assert against
+        // that instead of the raw constant, which the test Env cannot reach.
+        let max_ttl = env.storage().max_ttl();
+        let reachable_target = TTL_EXTEND_TO.min(max_ttl.saturating_sub(1));
         assert!(
-            ttl_after_extend >= TTL_EXTEND_TO,
-            "TTL after extend must be >= TTL_EXTEND_TO ({TTL_EXTEND_TO}), got {ttl_after_extend}"
+            ttl_after_extend >= reachable_target,
+            "TTL after extend must be >= min(TTL_EXTEND_TO, max_ttl - 1) ({reachable_target}), got {ttl_after_extend}"
         );
         // Also assert against the threshold (the minimum guaranteed lower bound).
         assert!(

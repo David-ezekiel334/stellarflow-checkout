@@ -4,6 +4,6 @@
     { "path": "./packages/core" },
     { "path": "./packages/server" }, 
     { "path": "./packages/demo" },
-    { "path": "./scripts" }
+    { "path": "./packages/react" }
   ]
 }

@@ -127,4 +127,16 @@ describe('sessionToSep0007Uri', () => {
     expect(uri).not.toContain('asset_code=XLM');
     expect(uri).not.toContain('asset_issuer');
   });
+
+  it('omits origin_domain when the option is absent', () => {
+    const session = makeSession();
+    const uri = sessionToSep0007Uri(session);
+    expect(uri).not.toContain('origin_domain=');
+  });
+
+  it('includes origin_domain when the option is provided', () => {
+    const session = makeSession();
+    const uri = sessionToSep0007Uri(session, { originDomain: 'checkout.yourstore.com' });
+    expect(uri).toContain('origin_domain=checkout.yourstore.com');
+  });
 });

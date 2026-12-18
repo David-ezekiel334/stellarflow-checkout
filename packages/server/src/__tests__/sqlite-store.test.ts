@@ -5,6 +5,10 @@
  * database (':memory:'). No files are created or left behind.
  */
 
+import Database from 'better-sqlite3';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { SqliteSessionStore, SqliteIdempotencyStore } from '../sqlite-store';
 import type { CheckoutSession } from '@stellarflow/core';
 
@@ -85,6 +89,64 @@ describe('SqliteSessionStore', () => {
     await store.create(makeSession(bigId));
     const retrieved = await store.get(bigId);
     expect(retrieved!.orderId).toBe(bigId);
+  });
+
+  it('round-trips the session token', async () => {
+    const session = makeSession(5n, {
+      sessionToken: 'a'.repeat(64),
+    });
+    await store.create(session);
+    const retrieved = await store.get(5n);
+    expect(retrieved!.sessionToken).toBe('a'.repeat(64));
+  });
+
+  it('returns sessions without a session token (legacy rows) as tokenless', async () => {
+    await store.create(makeSession(6n));
+    const retrieved = await store.get(6n);
+    expect(retrieved!.sessionToken).toBeUndefined();
+  });
+
+  it('adds the session_token column to a legacy database', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-sqlite-legacy-'));
+    const dbPath = path.join(dir, 'legacy.db');
+    try {
+      // Create a database with the pre-token schema, as an older deployment
+      // would have written it, and seed one legacy row.
+      const legacy = new Database(dbPath);
+      legacy.exec(`
+        CREATE TABLE sessions (
+          order_id    TEXT PRIMARY KEY,
+          label       TEXT NOT NULL,
+          asset_code  TEXT NOT NULL,
+          asset_issuer TEXT,
+          amount      TEXT NOT NULL,
+          destination TEXT NOT NULL,
+          expires_at  INTEGER NOT NULL,
+          status      TEXT NOT NULL,
+          network     TEXT NOT NULL
+        )
+      `);
+      legacy.prepare(`
+        INSERT INTO sessions
+          (order_id, label, asset_code, asset_issuer, amount, destination, expires_at, status, network)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run('7', 'Legacy Order', 'XLM', null, '1.0000000', MERCHANT, NOW + 1000, 'pending', 'testnet');
+      legacy.close();
+
+      // Opening the store with the legacy file must migrate in place and keep
+      // serving both the legacy row and new token-bearing rows.
+      const migrated = new SqliteSessionStore(dbPath);
+      const legacyRow = await migrated.get(7n);
+      expect(legacyRow!.label).toBe('Legacy Order');
+      expect(legacyRow!.sessionToken).toBeUndefined();
+
+      await migrated.create(makeSession(8n, { sessionToken: 'b'.repeat(64) }));
+      const tokenRow = await migrated.get(8n);
+      expect(tokenRow!.sessionToken).toBe('b'.repeat(64));
+      migrated.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('updateStatus through all lifecycle statuses', async () => {

@@ -12,11 +12,19 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 # soroban-sdk 28.0.0 — verified 2026-09-30 against crates.io.
-# soroban-env-host 28.0.2 (transitive dep) has ed25519-dalek = "^2.0.0" which
-# in Rust semver means >=2.0.0,<3.0.0. Cargo.lock resolves to 2.2.0. No pin
-# needed because the ^2.0.0 constraint cannot reach 3.x. If Stellar ever bumps
-# this to ^3.0.0 we will need to re-verify here.
 soroban-sdk = "=28.0.0"
+
+# Explicit upper bound: soroban-env-host's >=2.0.0 constraint can resolve to
+# ed25519-dalek 3.x which has a breaking API. Pin to <3 until upstream fixes it.
+# Remove once soroban-env-host publishes a version that requires >=3 explicitly.
+# Cargo.lock resolves ed25519-dalek 2.2.0 today; the "=2.2.0" pin below keeps
+# any future `cargo update` or lockfile-ignoring build on the 2.x series.
+# The pin is host-only (same gating pattern soroban-sdk uses for soroban-env-host):
+# ed25519-dalek is reached through the env-host/test path, never from the wasm
+# contract graph, and its default features enable std-only transitive features
+# (sha2/std -> crypto-common/std) that cannot compile for wasm32v1-none.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+ed25519-dalek = "=2.2.0"
 
 [dev-dependencies]
 soroban-sdk = { version = "=28.0.0", features = ["testutils"] }

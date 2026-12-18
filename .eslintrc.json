@@ -27,6 +27,15 @@
   ],
   "overrides": [
     {
+      "files": ["packages/react/src/**/*.tsx"],
+      "parserOptions": {
+        "ecmaFeatures": { "jsx": true }
+      },
+      "env": {
+        "browser": true
+      }
+    },
+    {
       "files": ["packages/widget/src/widget.js"],
       "parser": "espree",
       "parserOptions": {

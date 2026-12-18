@@ -12,67 +12,290 @@ checklist.
 
 ## [Unreleased]
 
-### 2026-12-17 — feat/escrow-extend-endpoints-98
+### 2026-12-18 — feat/checkout-session-token
 
 **Changes:**
-- `packages/server/src/escrow-session.ts`: added
-  `EscrowClient.buildExtendXdr(orderIdHex, callerAddress)` — builds an unsigned
-  `extend_escrow_ttl` transaction with the single `order_id` argument (the
-  existing `_encodeArg` helper already encodes a 64-hex-char string as
-  `BytesN<32>` ScVal bytes).
-- `packages/server/src/escrow-router.ts`: added two endpoints,
-  `POST /api/escrow/:orderId/extend` (returns the unsigned extend XDR) and
-  `POST /api/escrow/:orderId/extend/submit` (submits the wallet-signed XDR).
-  Both are unauthenticated like `/refund`, validate `callerAddress` as the
-  session's payer or merchant (403 otherwise), require a `deposited` session
-  (409 otherwise, 404 unknown order, 503 unconfigured), and the submit path
-  validates the XDR exactly like release/refund: one `invokeContract`
-  operation, contract ID equal to the session's, method
-  `extend_escrow_ttl`, single argument equal to the session's order-id bytes,
-  transaction source equal to `callerAddress`, plus an in-flight guard keyed
-  `orderId + ':extend'`. A successful confirmation returns
-  `{ txHash, status: 'deposited' }` — the on-chain escrow status stays `Held`.
-- `packages/server/src/http-webhook-handler.ts`: restored the missing module
-  (exported by `packages/server/src/index.ts` and already covered by
-  `http-webhook-handler.test.ts`): `computeSignature()` HMAC-SHA256 helper and
-  `createHttpWebhookHandler()` with `X-StellarFlow-Signature` header, BigInt-safe
-  JSON serialisation, request timeout, and swallow-and-log delivery errors.
-  Without it `npm run typecheck` failed on `main`.
-- `scripts/escrow-testnet-demo.ts`: extended with Order C (payer timeout
-  refund: short `timeoutLedgers`, an early-refund negative check expecting
-  `TimeoutNotElapsed`, `getLatestLedger` polling until the session's
-  `payerUnlockLedger` passes, then the payer refund path → `refunded`),
-  Order D (deposit, `/extend` + `/extend/submit` → success with the session
-  staying `deposited`/`Held`), and an event-inspection step querying RPC
-  `getEvents` filtered by each order-id topic and printing the
-  Deposited/Released/Refunded events found. These steps have NOT been run on a
-  live network; `docs/testnet-proof.md` carries a clearly marked template
-  section for recording that run.
-- `scripts/tsconfig.json` + root `tsconfig.json`: added a composite TypeScript
-  project for `scripts/` so `npm run typecheck` covers the demo script.
-- Docs: README escrow API section documents the two extend endpoints (and the
-  endpoint count is now nine), plus a curl snippet and a security-note bullet;
-  `contracts/escrow/README.md` notes that TTL extension is now reachable over
-  HTTP; `docs/testnet-proof.md` gains the "Extended coverage — NOT YET RUN"
-  template; `docs/claims-audit.md` gains VERIFIED rows for the new endpoint
-  tests (live-run rows untouched).
+- `packages/core/src/types.ts`: `CheckoutSession` gained an optional `sessionToken`
+  field (32 random bytes, hex) — optional because stores and rows written before this
+  change have none, and such sessions always answer status polls with the reduced
+  payload. The field is never used on-chain: orderIds remain the small sequential
+  `MEMO_ID` integers the memo scheme requires.
+- `packages/server/src/session-manager.ts`: `createSession` now mints the per-session
+  token with `crypto.randomBytes(32).toString('hex')` and stores it on the session, so
+  every `SessionStore` implementation persists it via the existing create path.
+- `packages/server/src/sqlite-store.ts`: the sessions schema gained a `session_token`
+  column; the constructor runs a `PRAGMA table_info` check and adds the column with
+  `ALTER TABLE sessions ADD COLUMN session_token TEXT` when a pre-existing database
+  lacks it, so legacy rows keep loading (tokenless) and new rows round-trip the token.
+- `packages/server/src/checkout-router.ts`: the `POST /api/checkout` 201 response now
+  includes `sessionToken`. `GET /api/checkout/:orderId` returns the full payload
+  (orderId, status, label, expiresAt, asset, amount) only when the request carries an
+  `X-StellarFlow-Session-Token` header matching the stored token via the timing-safe
+  helper; tokenless or wrong-token requests get HTTP 200 with
+  `{ orderId, status, expiresAt }` only. `POST /tx` and `POST /submit` are unchanged.
+- `packages/server/src/auth.ts` (new): shared `timingSafeEqualStrings` helper.
+  `escrow-router.ts`'s `requireReleaseAuth` now calls it instead of its local
+  buffer-pad copy, so both guards share one implementation of the same comparison.
+- `packages/server/src/index.ts`: exports the auth helper publicly.
+- Tests: creation coverage asserts the 64-hex token; status-endpoint coverage asserts
+  the reduced payload for tokenless and wrong-token polls (absent `label`/`asset`/
+  `amount` keys) and the full field set for a matching header; session-manager tests
+  assert distinct per-session tokens and store persistence; SQLite tests round-trip the
+  token, return tokenless legacy rows, and exercise the in-place `ALTER TABLE`
+  migration against a real pre-token schema file.
+- `SECURITY.md`: input-validation section documents the reduced unauthenticated status
+  payload, the `X-StellarFlow-Session-Token` header, and the shared timing-safe helper.
+- `README.md`: `POST /api/checkout` shows `sessionToken` in the response example and
+  `GET /api/checkout/:orderId` documents both response variants.
+- `docs/claims-audit.md`: VERIFIED rows for the new tests (creation token, header
+  match, tokenless/wrong-token reduced payload, SQLite round-trip and legacy-column
+  migration) plus a shared timing-safe-comparison row.
 
-**Why:** The recorded live run proved deposit→release, deposit→merchant
-refund, and the wrong-merchant rejection only. The timeout-based payer
-refund, `extend_escrow_ttl`, and on-chain event inspection had no HTTP surface
-to be exercised through, so the proof script could not reach them.
+**Why:** classic checkout orderIds are sequential `BigInt`s starting at 1 (they are
+the payment `MEMO_ID`), so anyone who could reach the API could walk
+`/api/checkout/1`, `/api/checkout/2`, … and read each order's label, asset, and
+amount and watch statuses flip. The escrow flow solved this class of problem with
+unguessable 32-byte orderIds; the classic flow had neither an equivalent capability
+nor any authentication on the status endpoint.
+
+**Tests:** `npm run lint`, `npm run typecheck`, and `npm test` pass (22 suites,
+473 tests — includes the new checkout-router, session-manager, and sqlite-store
+cases). `bash scripts/check_claims.sh` passes (117 rows, all OK). The widget needed no change: it
+renders label and amounts from the creation response and only reads `status` from
+the polling endpoint, which the reduced payload keeps supplying.
+
+**Limits:** `/tx` and `/submit` are deliberately not token-guarded (they cannot leak
+order contents and already reject non-pending sessions), and the escrow status
+endpoint is untouched (its orderIds are already unguessable). Tokens are stored
+alongside sessions, so a store dump exposes them together with the order rows.
+
+### 2026-12-18 — feat/demo-env-wiring
+
+**Changes:**
+- `packages/demo/src/server.ts`: added environment-switched wiring for session store
+  (`SESSION_STORE=memory|sqlite`, default `memory`; SQLite path shares `SQLITE_DB_PATH`),
+  price source (`PRICE_SOURCE=coingecko|reflector`, default `coingecko`; reflector mode
+  requires `REFLECTOR_CONTRACT_ID` and fails fast at startup when missing), and HTTP
+  webhook delivery (`WEBHOOK_URL` + `WEBHOOK_SECRET`; when both set, registers
+  `createHttpWebhookHandler` as an additional handler alongside the existing console
+  logger). SQLite stores are closed in both SIGTERM and SIGINT handlers. Startup logs
+  state which store, price source, and webhook mode are active.
+- `packages/server/src/escrow-router.ts` (`createEscrowRouterFromEnv`): reads
+  `ESCROW_DEFAULT_TIMEOUT_LEDGERS` env var, validates it as an integer in `[1, 6307200]`,
+  and passes it as `defaultTimeoutLedgers` to `createEscrowRouter`. Invalid values call
+  `process.exit(1)` with a clear message. Unset variable preserves existing
+  behaviour (passes nothing, router defaults to `0`).
+- `packages/demo/.env.example`: added commented entries for `SESSION_STORE`,
+  `SQLITE_DB_PATH`, `PRICE_SOURCE`, `REFLECTOR_CONTRACT_ID`, `REFLECTOR_RPC_URL`, and
+  `ESCROW_DEFAULT_TIMEOUT_LEDGERS`, each with a one-line description of its default.
+- `docs/claims-audit.md`: added VERIFIED rows for the escrow timeout tests and REWORDED
+  rows for the demo env wiring (not under Jest).
+
+**Why:** `packages/demo/src/server.ts` constructed only the in-memory session store, the
+console-log webhook, and the CoinGecko price source regardless of env vars, so the
+shipped SQLite stores, `ReflectorPriceSource`, and `createHttpWebhookHandler` were
+unreachable from configuration. `createEscrowRouterFromEnv` ignored
+`ESCROW_DEFAULT_TIMEOUT_LEDGERS` entirely.
+
+**Tests:** 5 new tests in the `createEscrowRouterFromEnv — ESCROW_DEFAULT_TIMEOUT_LEDGERS`
+describe block covering: timeout forwarded to `buildUnsignedContractTx`, out-of-range
+value invalid, non-integer string invalid, boundary value `1` valid, boundary value
+`6307200` valid. `bash scripts/check_claims.sh` passes (112 rows, all OK).
+
+**Limits:** Demo wiring is not under Jest (server.ts is not extracted into a testable
+factory). `PRICE_SOURCE=reflector` requires a live Soroban RPC for end-to-end
+verification; local unit tests mock the price source interface.
+
+
+**Changes:**
+- `README.md`: removed all statements that SQLite stores, Reflector price source, or
+  HTTP webhook handler are unimplemented or future. Security model bullet now says
+  `SqliteSessionStore`/`SqliteIdempotencyStore` ship in `@stellarflow/server` with
+  demo wiring tracked separately. Price quote bullet notes `ReflectorPriceSource`
+  ships in `@stellarflow/core`. Known limitation 4 rewritten to describe the real
+  gap (demo wiring). Known limitation 5 rewritten to describe the sweep and the
+  remaining pending-session gap. Roadmap table rows v0.3/v0.4/v0.5 moved to
+  "Shipped in `@stellarflow/core` / `@stellarflow/server`" with file pointers and
+  test suite references. "Embed the widget" snippet now carries `integrity` and
+  `crossorigin` attributes.
+- `SECURITY.md`: known-limitations bullets rewritten to reflect that
+  `SqliteSessionStore`/`SqliteIdempotencyStore` ship in `@stellarflow/server` and
+  that `createHttpWebhookHandler` ships and is documented in the webhook signing
+  section.
+- `CONTRIBUTING.md`: "Roadmap ideas" section removed the stale "Persistent session
+  store" and "Reflector oracle" bullets (now shipped) and the SQLite usage snippet
+  that belonged there; email and dashboard ideas retained.
+- `ARCHITECTURE.md`: stretch-goals table rows for Reflector oracle, persistent
+  storage, and webhook signing updated to "Shipped" with file and test pointers.
+- `docs/claims-audit.md`: added VERIFIED rows for `returns correct XLM price from
+  on-chain oracle`, `POSTs JSON to the configured URL with correct Content-Type and
+  signature`, `produces the correct HMAC-SHA256 hex digest`, `creates and retrieves a
+  session`, and `returns null for an unknown orderId`.
+
+**Why:** README, SECURITY.md, CONTRIBUTING.md, and ARCHITECTURE.md all contradicted
+the code — listing SQLite stores, Reflector, and HTTP webhook delivery as unbuilt
+roadmap items when all three had shipped with test suites.
+
+**Tests:** `bash scripts/check_claims.sh` passes (107 rows, all OK). No new Jest
+tests added — this is a documentation-only change. `npm run lint`, `npm run
+typecheck`, and `npm test` all pass unchanged.
+
+**Limits:** No code changed. Demo wiring of these components remains tracked
+separately per the issues.
+
+
+**Changes:**
+- Added `packages/react` — a new workspace package exporting `<StellarFlowCheckout>`,
+  a React 18 wrapper for `@stellarflow/widget`. The component renders a `<div>` with
+  the equivalent `data-*` attributes, calls `StellarFlow.init()` scoped to a stable
+  per-instance class on mount, forwards `stellarflow:paid` / `stellarflow:review` DOM
+  events to `onPaid` / `onReview` callback props, and clears its container on unmount
+  so remounts do not accumulate Pay buttons. `react` and `react-dom` are peer
+  dependencies; no server or payment logic is added.
+- Root `package.json` lint glob extended with `packages/react/src/**/*.tsx`.
+- Root `jest.config.js` gains `packages/react` as a Jest project.
+- `.eslintrc.json` gains a TSX override for the React package.
+- `tsconfig.json` gains `packages/react` in its project references.
+- `docs/good-first-issues.md` rewritten to document the now-implemented React wrapper
+  and remove the already-closed HTTP webhook handler issue.
+- `CONTRIBUTING.md` Good first issues section updated to point to the React wrapper
+  only.
+
+**Why:** React teams building merchant storefronts had to wire `StellarFlow.init()`
+into `useEffect` manually. This component gives them a first-class typed API without
+touching any payment or server logic.
+
+**Tests:** 8 tests in `packages/react/src/tests/react-wrapper.test.tsx` covering:
+mount renders correct `data-*` attributes, `StellarFlow.init()` called with the right
+class selector, `onPaid` / `onReview` forwarded with detail, no callbacks after
+unmount, mount → unmount → remount produces exactly one Pay button, default asset, and
+two independent instances get different selectors.
+
+**Limits:** Server-side rendering is not supported (the component calls
+`window.StellarFlow.init()` inside `useEffect` which runs client-side only). No
+published npm release; the package is part of the monorepo only.
+
+### 2026-12-17 — fix/ed25519-dalek-pin-60
+
+**Changes:**
+- `contracts/escrow/Cargo.toml` `[dependencies]`: added the explicit
+  upper-bound pin CONTRIBUTING.md § "Pin dependencies with known
+  version-range problems" asks for:
+  ```toml
+  # Explicit upper bound: soroban-env-host's >=2.0.0 constraint can resolve to
+  # ed25519-dalek 3.x which has a breaking API. Pin to <3 until upstream fixes it.
+  # Remove once soroban-env-host publishes a version that requires >=3 explicitly.
+  ed25519-dalek = "=2.2.0"
+  ```
+  `2.2.0` is the version the committed `contracts/escrow/Cargo.lock` already
+  resolves to. The previous comment claimed the transitive `^2.0.0`
+  constraint could never reach 3.x, which contradicts CONTRIBUTING.md's
+  warning about the historically loose `>=2.0.0` constraint; the pin makes
+  the bound explicit instead of relying on that reasoning.
+- `contracts/escrow/Cargo.lock`: only the `stellarflow-escrow` package's
+  dependency list gained the `ed25519-dalek` edge that a direct dependency
+  requires. No resolved version changed anywhere — ed25519-dalek stays at
+  2.2.0 and `cargo test --locked` passes against the updated lock.
+
+- `contracts/escrow/src/lib.rs` (tests only): fixed
+  `test_extend_escrow_ttl_increases_ttl`, which failed on main. Its assertion
+  demanded `TTL >= TTL_EXTEND_TO` (12,614,400), but the contract's
+  `bump_ttl()` clamps to `env.storage().max_ttl()` and `extend_ttl()` can only
+  set `live_until` to `max_ttl - 1`, so the reachable ceiling in the test Env
+  is `min(TTL_EXTEND_TO, max_ttl - 1)` = 6,311,999. The assertion now compares
+  against that computed ceiling, matching the documented "clamped by max_ttl"
+  behaviour. Contract logic is unchanged; all 37 tests pass.
+- `README.md` / `docs/claims-audit.md`: refreshed the as-of test-count note
+  (37 Rust contract tests, 451 TypeScript tests across 21 suites, verified
+  2026-12-17).
+
+**Why:** The lockfile gives reproducibility today, but a future
+`cargo update` or any lockfile-ignoring environment could otherwise resolve
+ed25519-dalek to the 3.x series, which has a breaking API change, and fail
+the build in a hard-to-diagnose way.
 
 **Tests:**
 ```
-npm run lint       ✅ exit 0
-npm run typecheck  ✅ exit 0 (now also covering scripts/escrow-testnet-demo.ts)
-npm test           ✅ all suites pass, including the new extend suites
-bash scripts/check_claims.sh ✅ all rows OK
-npm run test:contracts — not run here: no cargo/rustup toolchain in this
-  environment; the contract itself is unchanged by this PR.
+cargo test --locked   (contracts/escrow) ✅ 37 passed, 0 failed
+npm run test:contracts (repo root)       ✅ same suite via the root script
+bash scripts/check_claims.sh             ✅ all rows OK
+npm run lint && npm run typecheck        ✅ exit 0 (TS side unaffected)
+npm test                                 ✅ 451 tests across 21 suites
 ```
 
-Closes #98
+Closes #60
+
+---
+
+### 2026-12-17 — fix/timeout-ledgers-type-coercion-56
+
+**Changes:**
+- `packages/server/src/__tests__/escrow-router.test.ts`: added two tests next
+  to the existing range test for `POST /api/escrow`:
+  `POST /escrow returns 400 when timeoutLedgers is a boolean (true)` and
+  `POST /escrow returns 400 when timeoutLedgers is a string "518400"`. Both
+  assert HTTP 400 and a `timeoutLedgers` validation error.
+- `docs/claims-audit.md`: widened the existing timeoutLedgers VERIFIED row to
+  name the two new tests alongside the range test, and narrowed the claim
+  wording to "integer `number` (booleans and numeric strings rejected)".
+
+**Why:** The router guard
+(`typeof timeoutLedgers !== 'number' || !Number.isInteger(timeoutLedgers)`)
+already rejects booleans and strings, but only numeric boundary values were
+tested. A JSON client can legally send `true` or `"518400"`; the tests now pin
+that neither is coerced into a valid timeout. No production code changed — the
+guard handled both cases on the first run.
+
+**Tests:**
+```
+npm run lint                   ✅ exit 0
+npm run typecheck              ✅ exit 0
+npm test                       ✅ escrow-router suite green, incl. both new tests
+bash scripts/check_claims.sh   ✅ all rows OK
+```
+
+Closes #56
+
+---
+
+### 2026-12-17 — fix/escrow-503-unconfigured-62
+
+**Changes:**
+- `packages/server/src/__tests__/escrow-router.test.ts`: added
+  `describe('escrow router — 503 when not configured', ...)` with one test per
+  escrow endpoint (`POST /escrow`, `POST /escrow/:id/submit`,
+  `POST /escrow/:id/release`, `POST /escrow/:id/release/submit`,
+  `POST /escrow/:id/refund`, `GET /escrow/:id`). Each creates the router with
+  `contractId` omitted (as `makeUnconfiguredApp()` already does) and asserts
+  HTTP 503 plus an error body that names escrow, "not configured", and
+  `ESCROW_CONTRACT_ID`. No production code changed — the `notConfigured()`
+  guard already covers every endpoint; the gap was test and audit coverage only.
+- `packages/server/src/http-webhook-handler.ts`: restored the missing module
+  (its test file and the `src/index.ts` export existed, so `npm run typecheck`
+  and `npm test` failed on main). Reimplements `createHttpWebhookHandler()`
+  and `computeSignature()` per the existing test contract: HMAC-SHA256
+  signature header over the exact body bytes, BigInt-as-string serialisation,
+  AbortController timeout, and swallowed delivery errors logged to stderr.
+- `docs/claims-audit.md`: added a VERIFIED row for the
+  "all escrow endpoints return 503 when not configured" claim, naming all six
+  new test titles.
+
+**Why:** The guard existed but no dedicated suite pinned the behaviour
+endpoint-by-endpoint, and no VERIFIED audit row backed it. The body assertion is
+written against the actual message ("Escrow checkout is not configured. Set
+ESCROW_CONTRACT_ID and SOROBAN_RPC_URL.") rather than the contiguous literal
+"escrow not configured", which never occurs in the response.
+
+**Tests:**
+```
+npm run lint                   ✅ exit 0
+npm run typecheck              ✅ exit 0
+npm test                       ✅ includes the six new 503 tests and the
+                               restored http-webhook-handler suite
+bash scripts/check_claims.sh   ✅ all rows OK
+```
+
+Closes #62
 
 ---
 

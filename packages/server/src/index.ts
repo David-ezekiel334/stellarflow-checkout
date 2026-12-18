@@ -3,6 +3,7 @@
  */
 
 export * from './session-manager';
+export * from './auth';
 export * from './payment-processor';
 export * from './checkout-router';
 export * from './tx-builder';

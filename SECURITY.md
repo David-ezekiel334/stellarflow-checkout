@@ -122,6 +122,7 @@ from `/demo.js` (an external file) rather than an inline `<script>` block, so
 - All API endpoints validate input types and reject invalid values with 400 responses.
 - `orderId` values are parsed as `BigInt` to prevent integer overflow.
 - Amounts are compared as fixed-point integers (stroops) to avoid floating-point precision errors.
+- Classic checkout orderIds are small sequential `MEMO_ID` integers by design (memos must stay small integers), so they are not secret. The unauthenticated `GET /api/checkout/:orderId` status poll therefore returns a reduced payload — `orderId`, `status`, and `expiresAt` only — with HTTP 200, so enumerating sequential ids reveals nothing beyond status transitions of guessable ids. `POST /api/checkout` also returns a one-time `sessionToken` (32 random bytes, hex); sending it as the `X-StellarFlow-Session-Token` header on the status request returns the full session payload (label, asset, amount). A missing or wrong token yields the reduced payload, never a 401/403, so simple polling clients keep working. The token is compared with the shared timing-safe helper in `packages/server/src/auth.ts`; the escrow flow needs no equivalent because its orderIds are already unguessable 32-byte values.
 
 ### Testnet default
 
@@ -174,9 +175,14 @@ app.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => {
 
 ## Known limitations (v1)
 
-- The session store and idempotency store are in-memory. **A server restart loses all session state.** Do not use the demo server for production without implementing a persistent store.
-- Webhook delivery is fire-and-forget with no retry. Failed webhook handlers are logged but not retried.
-- `createHttpWebhookHandler()` is available from `@stellarflow/server` for HTTP webhook delivery with HMAC-SHA256 signing (see below). Webhook delivery is fire-and-forget with no retry. Failed webhook handlers are logged but not retried.
+- **Session and idempotency stores.** `SqliteSessionStore` and `SqliteIdempotencyStore`
+  ship in `@stellarflow/server` (`packages/server/src/sqlite-store.ts`). The demo server
+  still uses the in-memory stores by default; wiring the SQLite stores into the demo is
+  tracked separately. Do not use the in-memory stores for production.
+- **HTTP webhook delivery.** `createHttpWebhookHandler()` ships in `@stellarflow/server`
+  (`packages/server/src/http-webhook-handler.ts`) and is documented in this file's
+  webhook signing section above. Delivery is fire-and-forget with no retry; failed
+  handlers are logged but not retried.
 
 ### Release API key (`RELEASE_API_KEY`)
 

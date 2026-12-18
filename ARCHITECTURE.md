@@ -463,11 +463,11 @@ These are explicitly out of scope for v1 but should be tracked as GitHub issues:
 |------|-------|
 | Shopify plugin | App review + OAuth + Liquid templates — different architecture |
 | WooCommerce plugin | WordPress plugin architecture — different build/release pipeline |
-| Reflector oracle | Soroban on-chain price feed — replaces CoinGecko via `PriceSource` interface |
+| Reflector oracle | **Shipped** — `ReflectorPriceSource` in `packages/core/src/reflector-price-source.ts`, tested in `packages/core/src/__tests__/reflector-price-source.test.ts`; demo wiring tracked separately |
 | Automated refunds | Requires signed tx capability — careful key management required |
 | Multi-merchant | Session isolation, per-merchant config |
-| Persistent storage | SQLite/Postgres SessionStore and IdempotencyStore implementations |
-| Webhook signing | HMAC-SHA256 signature header for webhook security |
+| Persistent storage | **Shipped** — `SqliteSessionStore` and `SqliteIdempotencyStore` in `packages/server/src/sqlite-store.ts`, tested in `packages/server/src/__tests__/sqlite-store.test.ts`; demo wiring tracked separately |
+| Webhook signing | **Shipped** — `createHttpWebhookHandler` in `packages/server/src/http-webhook-handler.ts`, tested in `packages/server/src/__tests__/http-webhook-handler.test.ts`; demo wiring tracked separately |
 | Dashboard UI | Merchant review queue for flagged payments |
 | Stuck-session expiry | Transition `submitting` sessions to `expired` after `expiresAt` (see Gap 1 above) |
 | Background sweep | **Resolved** — `setInterval` sweep in `packages/demo/src/server.ts` (see Gap 2 above) |
