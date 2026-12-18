@@ -14,7 +14,7 @@
  *   - sessionIdToOrderIdHex produces consistent 64-char hex output
  *   - escrowRecordToSessionStatus maps all three EscrowStatus values
  *   - EscrowClientError carries correct code, codeName, and message
- *   - buildDepositXdr / buildReleaseXdr / buildRefundXdr delegate correctly
+ *   - buildDepositXdr / buildReleaseXdr / buildRefundXdr / buildExtendXdr delegate correctly
  *
  * What is NOT tested here:
  *   - Real Soroban RPC wire format (covered by http-soroban-rpc-client.test.ts)
@@ -408,6 +408,34 @@ describe('EscrowClient unsigned XDR builders (non-custodial write path)', () => 
       }),
     );
     expect(result.unsignedXdr).toBe(UNSIGNED_XDR);
+  });
+
+  it('buildExtendXdr calls buildUnsignedContractTx with extend_escrow_ttl method and the single order_id argument', async () => {
+    const result = await client.buildExtendXdr(ORDER_ID_HEX, MERCHANT);
+
+    expect(rpc.buildUnsignedContractTx).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contractId: CONTRACT_ID,
+        method: 'extend_escrow_ttl',
+        callerAddress: MERCHANT,
+        args: [ORDER_ID_HEX],
+      }),
+    );
+    expect(result.unsignedXdr).toBe(UNSIGNED_XDR);
+    expect(result.networkPassphrase).toBe(NETWORK_PASSPHRASE);
+  });
+
+  it('buildExtendXdr passes exactly one argument (order_id only, no caller arg)', async () => {
+    await client.buildExtendXdr(ORDER_ID_HEX, PAYER);
+
+    const call = rpc.buildUnsignedContractTx.mock.calls[0]![0];
+    expect(call.args).toHaveLength(1);
+    expect(call.args[0]).toBe(ORDER_ID_HEX);
+  });
+
+  it('buildExtendXdr does NOT call invokeContract (non-custodial)', async () => {
+    await client.buildExtendXdr(ORDER_ID_HEX, PAYER);
+    expect(rpc.invokeContract).not.toHaveBeenCalled();
   });
 
   it('buildDepositXdr does NOT call invokeContract (non-custodial)', async () => {

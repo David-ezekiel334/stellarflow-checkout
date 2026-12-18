@@ -59,6 +59,13 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | 35 Rust contract tests (as of 2026-11-22) | README.md § Soroban escrow honest status | `contracts/escrow/src/lib.rs` | Count verified by running `cargo test --locked` on 2026-11-22; command and date in README | REWORDED |
 | Contract CI runs fmt, clippy, test, WASM build | README.md § Soroban escrow honest status | `.github/workflows/contracts.yml` | CI workflow file verified by reading `.github/workflows/contracts.yml` | REWORDED |
 | GET /:orderId transitions submitting→expired when past expiresAt | README.md § Session lifecycle | `checkout-router.ts` GET /checkout/:orderId | `GET /:orderId transitions submitting→expired after expiresAt` | VERIFIED |
+| `POST /api/escrow/:orderId/extend` returns an unsigned extend_escrow_ttl XDR for the session's payer or merchant | README.md § Soroban escrow API (extend endpoints) | `escrow-router.ts` `POST /api/escrow/:orderId/extend` | `200 returns unsignedExtendXdr for payer caller with extend_escrow_ttl method and single order_id arg` | VERIFIED |
+| `POST /api/escrow/:orderId/extend` rejects a third-party callerAddress with 403 | README.md § Soroban escrow API (extend endpoints) | `escrow-router.ts` `POST /api/escrow/:orderId/extend` | `extend returns 403 when caller is neither payer nor merchant` | VERIFIED |
+| `POST /api/escrow/:orderId/extend` requires a deposited session and a known order (409 pending, 404 unknown, 503 unconfigured) | README.md § Soroban escrow API (extend endpoints) | `escrow-router.ts` `POST /api/escrow/:orderId/extend` | `extend returns 409 when session is pending`, `extend returns 404 when session not found`, `extend returns 503 when escrow not configured` | VERIFIED |
+| `POST /api/escrow/:orderId/extend/submit` validates the signed XDR (method, contract, order_id, tx source) and reports status deposited with the session unchanged | README.md § Soroban escrow API (extend endpoints) | `escrow-router.ts` `validateExtendArgs` | `HAPPY PATH (payer): valid signed extend XDR → 200, session stays deposited`, `400 when wrong method ("release") in submitted extend XDR`, `400 when wrong contract ID in submitted extend XDR`, `400 when wrong order_id in submitted extend XDR`, `400 when tx source is not the requesting callerAddress` | VERIFIED |
+| `POST /api/escrow/:orderId/extend/submit` applies the in-flight duplicate guard (409 on concurrent submissions, one RPC submit) | README.md § Security model and limitations (extend endpoints) | `escrow-router.ts` in-flight Set keyed orderId + ':extend' | `409 on concurrent duplicate extend submit (in-flight guard)` | VERIFIED |
+| `EscrowClient.buildExtendXdr` delegates to buildUnsignedContractTx with the single order_id argument | README.md § Soroban escrow API (extend endpoints) | `escrow-session.ts` `EscrowClient.buildExtendXdr` | `buildExtendXdr calls buildUnsignedContractTx with extend_escrow_ttl method and the single order_id argument`, `buildExtendXdr passes exactly one argument (order_id only, no caller arg)` | VERIFIED |
+| The extend order_id argument is encoded as 32-byte ScVal bytes in the built transaction | README.md § Soroban escrow API (extend endpoints) | `escrow-session.ts` `HttpSorobanRpcClient._encodeArg` | `encodes the single extend_escrow_ttl order_id argument as 32-byte ScVal bytes` | VERIFIED |
 
 ---
 
@@ -124,6 +131,7 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | `release` emits `Released` event | contracts/escrow/README.md § Events table | `contracts/escrow/src/lib.rs` `release` | `test_release_emits_released_event` | VERIFIED |
 | `refund` emits `Refunded` event with caller | contracts/escrow/README.md § Events table | `contracts/escrow/src/lib.rs` `refund` | `test_refund_merchant_emits_refunded_event` | VERIFIED |
 | TTL not automatic; `extend_escrow_ttl` exists for keepers | contracts/escrow/README.md § Honest limitations | `contracts/escrow/src/lib.rs` `extend_escrow_ttl` | `test_extend_escrow_ttl_increases_ttl` | VERIFIED |
+| `extend_escrow_ttl` reachable over the server HTTP surface; server restricts the caller and validates the submitted XDR | contracts/escrow/README.md § Honest limitations (TTL extension over HTTP) | `escrow-router.ts` `POST /api/escrow/:orderId/extend[/submit]` | `HAPPY PATH (payer): valid signed extend XDR → 200, session stays deposited` | VERIFIED |
 | `extend_escrow_ttl` on unknown order_id returns NotFound | contracts/escrow/README.md § Functions table | `contracts/escrow/src/lib.rs` | `test_extend_escrow_ttl_not_found` | VERIFIED |
 | `deposit` sets TTL | contracts/escrow/README.md § Constants (TTL_EXTEND_TO) | `contracts/escrow/src/lib.rs` | `test_deposit_sets_ttl` | VERIFIED |
 | Unaudited; mainnet use at own risk | contracts/escrow/README.md § Honest limitations | — | Structural claim; no automated test | REWORDED |
@@ -177,4 +185,4 @@ one-time on-chain event. `scripts/check_claims.sh` does not parse this section
 
 ---
 
-*Last updated: 2025-07-14. Run `scripts/check_claims.sh` to verify all backtick-quoted test names still exist.*
+*Last updated: 2026-12-17. Run `scripts/check_claims.sh` to verify all backtick-quoted test names still exist.*

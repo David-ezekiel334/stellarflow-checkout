@@ -150,6 +150,26 @@ function buildSignedRefundXdr(orderId: string, caller: string, callerKp: Keypair
   return tx.toXDR();
 }
 
+/** Build a real signed extend_escrow_ttl XDR. */
+function buildSignedExtendXdr(orderId: string, caller: string, callerKp: Keypair, overrides: {
+  contractId?: string; orderIdHex?: string; method?: string; source?: string; sourceKp?: Keypair;
+} = {}): string {
+  const {
+    contractId: cId = CONTRACT_ID,
+    orderIdHex = orderId,
+    method = 'extend_escrow_ttl',
+    source = caller,
+    sourceKp = callerKp,
+  } = overrides;
+  const contract = new Contract(cId);
+  const op = contract.call(method, nativeToScVal(Buffer.from(orderIdHex, 'hex'), { type: 'bytes' }));
+  const acct = new Account(source, '100');
+  const tx = new TransactionBuilder(acct, { fee: BASE_FEE, networkPassphrase: NETWORK_PASSPHRASE })
+    .addOperation(op).setTimeout(30).build();
+  tx.sign(sourceKp);
+  return tx.toXDR();
+}
+
 // ─── Mock RPC factory ─────────────────────────────────────────────────────────
 
 function makeHeldRecord(overrides: Partial<EscrowRecord> = {}): EscrowRecord {
@@ -1155,6 +1175,275 @@ describe('POST /api/escrow/:orderId/refund/submit', () => {
     const res = await request(makeUnconfiguredApp())
       .post('/api/escrow/x/refund/submit')
       .send({ signedRefundXdr: 'XDR', callerAddress: MERCHANT });
+    expect(res.status).toBe(503);
+  });
+});
+
+// ─── POST /api/escrow/:orderId/extend ─────────────────────────────────────────
+
+describe('POST /api/escrow/:orderId/extend', () => {
+  it('200 returns unsignedExtendXdr for payer caller with extend_escrow_ttl method and single order_id arg', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend`)
+      .send({ callerAddress: PAYER });
+
+    expect(res.status).toBe(200);
+    expect(res.body.unsignedExtendXdr).toBe(UNSIGNED_XDR);
+    expect(res.body.networkPassphrase).toBeTruthy();
+    expect(rpc.buildUnsignedContractTx).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contractId: CONTRACT_ID,
+        method: 'extend_escrow_ttl',
+        args: [orderId],
+        callerAddress: PAYER,
+      }),
+    );
+  });
+
+  it('200 returns unsignedExtendXdr for merchant caller', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend`)
+      .send({ callerAddress: MERCHANT });
+
+    expect(res.status).toBe(200);
+    expect(res.body.unsignedExtendXdr).toBe(UNSIGNED_XDR);
+  });
+
+  it('400 when callerAddress is invalid', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend`)
+      .send({ callerAddress: 'not-a-key' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/callerAddress/);
+  });
+
+  it('extend returns 403 when caller is neither payer nor merchant', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend`)
+      .send({ callerAddress: WRONG_MERCHANT });
+
+    expect(res.status).toBe(403);
+    expect(rpc.buildUnsignedContractTx.mock.calls.length).toBe(1); // deposit build only
+  });
+
+  it('extend returns 409 when session is pending', async () => {
+    const { app } = makeApp();
+    const createRes = await request(app).post('/api/escrow').send({
+      payerAddress: PAYER, merchantAddress: MERCHANT, tokenContractId: TOKEN_ID, amount: AMOUNT,
+    });
+    const orderId = createRes.body.orderId as string;
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend`)
+      .send({ callerAddress: PAYER });
+
+    expect(res.status).toBe(409);
+  });
+
+  it('extend returns 404 when session not found', async () => {
+    const { app } = makeApp();
+    const res = await request(app)
+      .post('/api/escrow/ff'.padEnd(66, 'f') + '/extend')
+      .send({ callerAddress: PAYER });
+    expect(res.status).toBe(404);
+  });
+
+  it('extend returns 503 when escrow not configured', async () => {
+    const res = await request(makeUnconfiguredApp())
+      .post('/api/escrow/x/extend')
+      .send({ callerAddress: PAYER });
+    expect(res.status).toBe(503);
+  });
+});
+
+// ─── POST /api/escrow/:orderId/extend/submit ──────────────────────────────────
+
+describe('POST /api/escrow/:orderId/extend/submit', () => {
+  it('HAPPY PATH (payer): valid signed extend XDR → 200, session stays deposited', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const signedExtendXdr = buildSignedExtendXdr(orderId, PAYER, payerKp);
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend/submit`)
+      .send({ signedExtendXdr, callerAddress: PAYER });
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('deposited');
+    expect(res.body.txHash).toBe(TX_HASH);
+    expect(rpc.submitSignedTx).toHaveBeenCalledTimes(1);
+  });
+
+  it('HAPPY PATH (merchant): valid signed extend XDR → 200, session stays deposited', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const signedExtendXdr = buildSignedExtendXdr(orderId, MERCHANT, merchantKp);
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend/submit`)
+      .send({ signedExtendXdr, callerAddress: MERCHANT });
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('deposited');
+  });
+
+  it('400 when wrong method ("release") in submitted extend XDR', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const signedExtendXdr = buildSignedExtendXdr(orderId, PAYER, payerKp, { method: 'release' });
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend/submit`)
+      .send({ signedExtendXdr, callerAddress: PAYER });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/extend_escrow_ttl|method/i);
+    expect(rpc.submitSignedTx).not.toHaveBeenCalled();
+  });
+
+  it('400 when wrong contract ID in submitted extend XDR', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const signedExtendXdr = buildSignedExtendXdr(orderId, PAYER, payerKp, { contractId: WRONG_CONTRACT });
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend/submit`)
+      .send({ signedExtendXdr, callerAddress: PAYER });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/contract/i);
+    expect(rpc.submitSignedTx).not.toHaveBeenCalled();
+  });
+
+  it('400 when wrong order_id in submitted extend XDR', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const signedExtendXdr = buildSignedExtendXdr(orderId, PAYER, payerKp, { orderIdHex: 'cc'.repeat(32) });
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend/submit`)
+      .send({ signedExtendXdr, callerAddress: PAYER });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/order_id/i);
+    expect(rpc.submitSignedTx).not.toHaveBeenCalled();
+  });
+
+  it('400 when tx source is not the requesting callerAddress', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const signedExtendXdr = buildSignedExtendXdr(orderId, PAYER, payerKp, {
+      source: WRONG_MERCHANT, sourceKp: wrongMerchantKp,
+    });
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend/submit`)
+      .send({ signedExtendXdr, callerAddress: PAYER });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/source|callerAddress/i);
+    expect(rpc.submitSignedTx).not.toHaveBeenCalled();
+  });
+
+  it('extend submit returns 403 when callerAddress is a third party', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const signedExtendXdr = buildSignedExtendXdr(orderId, WRONG_MERCHANT, wrongMerchantKp);
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend/submit`)
+      .send({ signedExtendXdr, callerAddress: WRONG_MERCHANT });
+
+    expect(res.status).toBe(403);
+    expect(rpc.submitSignedTx).not.toHaveBeenCalled();
+  });
+
+  it('extend submit returns 409 when session is pending', async () => {
+    const { app } = makeApp();
+    const createRes = await request(app).post('/api/escrow').send({
+      payerAddress: PAYER, merchantAddress: MERCHANT, tokenContractId: TOKEN_ID, amount: AMOUNT,
+    });
+    const orderId = createRes.body.orderId as string;
+
+    const signedExtendXdr = buildSignedExtendXdr(orderId, PAYER, payerKp);
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend/submit`)
+      .send({ signedExtendXdr, callerAddress: PAYER });
+
+    expect(res.status).toBe(409);
+  });
+
+  it('409 on concurrent duplicate extend submit (in-flight guard)', async () => {
+    const rpc = createMockRpc({
+      submitSignedTx: jest.fn().mockImplementation(() => new Promise<{ txHash: string }>(
+        (resolve) => setTimeout(() => resolve({ txHash: TX_HASH }), 100)
+      )),
+      simulateContract: jest.fn().mockResolvedValue({ result: makeHeldRecord() }),
+    });
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const signedExtendXdr = buildSignedExtendXdr(orderId, PAYER, payerKp);
+    const [first, second] = await Promise.all([
+      request(app).post(`/api/escrow/${orderId}/extend/submit`).send({ signedExtendXdr, callerAddress: PAYER }),
+      request(app).post(`/api/escrow/${orderId}/extend/submit`).send({ signedExtendXdr, callerAddress: PAYER }),
+    ]);
+
+    const statuses = [first.status, second.status].sort();
+    expect(statuses).toContain(200);
+    expect(statuses).toContain(409);
+    expect(rpc.submitSignedTx).toHaveBeenCalledTimes(1);
+  });
+
+  it('400 when signedExtendXdr missing', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/extend/submit`)
+      .send({ callerAddress: PAYER });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/signedExtendXdr/);
+  });
+
+  it('extend submit returns 404 when session not found', async () => {
+    const { app } = makeApp();
+    const res = await request(app)
+      .post('/api/escrow/ff'.padEnd(66, 'f') + '/extend/submit')
+      .send({ signedExtendXdr: 'XDR', callerAddress: PAYER });
+    expect(res.status).toBe(404);
+  });
+
+  it('extend submit returns 503 when escrow not configured', async () => {
+    const res = await request(makeUnconfiguredApp())
+      .post('/api/escrow/x/extend/submit')
+      .send({ signedExtendXdr: 'XDR', callerAddress: PAYER });
     expect(res.status).toBe(503);
   });
 });

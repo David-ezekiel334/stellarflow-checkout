@@ -10,6 +10,8 @@
  *   POST /api/escrow/:orderId/release/submit  Submit wallet-signed release XDR
  *   POST /api/escrow/:orderId/refund          Return unsigned refund XDR
  *   POST /api/escrow/:orderId/refund/submit   Submit wallet-signed refund XDR
+ *   POST /api/escrow/:orderId/extend          Return unsigned extend_escrow_ttl XDR
+ *   POST /api/escrow/:orderId/extend/submit   Submit wallet-signed extend_escrow_ttl XDR
  *   GET  /api/escrow/:orderId                 Read on-chain + session state
  *
  * ## Non-custodial design
@@ -48,6 +50,12 @@
  * For refund /submit:
  *   Same structural checks (1–7), method == "refund", arg[0] == session.orderId,
  *   arg[1] == callerAddress (payer or merchant), tx source == callerAddress.
+ *
+ * For extend /submit:
+ *   Same structural checks (1–7), method == "extend_escrow_ttl",
+ *   arg[0] == session.orderId, tx source == callerAddress (payer or merchant).
+ *   The call only extends the escrow entry's storage TTL; the on-chain escrow
+ *   status stays Held and the session status stays 'deposited'.
  *
  * ## Configuration
  *
@@ -649,6 +657,127 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
     }
   });
 
+  // ─── POST /api/escrow/:orderId/extend ─────────────────────────────────────
+
+  router.post('/escrow/:orderId/extend', async (req: Request, res: Response) => {
+    if (notConfigured(res)) return;
+    try {
+      const { orderId } = req.params;
+      const { callerAddress } = req.body as Record<string, unknown>;
+
+      if (typeof callerAddress !== 'string' || !StrKey.isValidEd25519PublicKey(callerAddress)) {
+        res.status(400).json({ error: 'callerAddress must be a valid Stellar public key (G...)' });
+        return;
+      }
+
+      const session = store.get(orderId ?? '');
+      if (!session) {
+        res.status(404).json({ error: 'Escrow session not found' });
+        return;
+      }
+      if (session.status !== 'deposited') {
+        res.status(409).json({ error: `Session is ${session.status}, not deposited` });
+        return;
+      }
+      if (callerAddress !== session.payerAddress && callerAddress !== session.merchantAddress) {
+        res.status(403).json({ error: 'callerAddress must be either the payer or merchant for this session' });
+        return;
+      }
+
+      const { unsignedXdr, networkPassphrase: passphrase } =
+        await escrowClient!.buildExtendXdr(session.orderId, callerAddress);
+
+      res.json({ unsignedExtendXdr: unsignedXdr, networkPassphrase: passphrase, orderId });
+    } catch (err) {
+      handleEscrowError(err, res, 'POST /escrow/:orderId/extend');
+    }
+  });
+
+  // ─── POST /api/escrow/:orderId/extend/submit ──────────────────────────────
+
+  router.post('/escrow/:orderId/extend/submit', async (req: Request, res: Response) => {
+    if (notConfigured(res)) return;
+    try {
+      const { orderId } = req.params;
+      const { signedExtendXdr, callerAddress } = req.body as Record<string, unknown>;
+
+      if (typeof signedExtendXdr !== 'string' || !signedExtendXdr) {
+        res.status(400).json({ error: 'signedExtendXdr is required' });
+        return;
+      }
+      if (typeof callerAddress !== 'string' || !StrKey.isValidEd25519PublicKey(callerAddress)) {
+        res.status(400).json({ error: 'callerAddress must be a valid Stellar public key (G...)' });
+        return;
+      }
+
+      const session = store.get(orderId ?? '');
+      if (!session) {
+        res.status(404).json({ error: 'Escrow session not found' });
+        return;
+      }
+      if (session.status !== 'deposited') {
+        res.status(409).json({ error: `Session is ${session.status}, not deposited` });
+        return;
+      }
+      if (callerAddress !== session.payerAddress && callerAddress !== session.merchantAddress) {
+        res.status(403).json({ error: 'callerAddress must be either the payer or merchant' });
+        return;
+      }
+
+      if (inFlight.has(orderId + ':extend')) {
+        res.status(409).json({ error: 'Extend submission already in progress' });
+        return;
+      }
+
+      let tx: import('@stellar/stellar-sdk').Transaction;
+      try {
+        const parsed = TransactionBuilder.fromXDR(signedExtendXdr, networkPassphrase);
+        if (!('operations' in parsed)) {
+          res.status(400).json({ error: 'FeeBump transactions are not accepted' });
+          return;
+        }
+        tx = parsed as import('@stellar/stellar-sdk').Transaction;
+      } catch {
+        res.status(400).json({ error: 'Invalid transaction XDR' });
+        return;
+      }
+
+      const extendValidationError = validateExtendArgs(tx, session, callerAddress);
+      if (extendValidationError) {
+        res.status(400).json({ error: extendValidationError });
+        return;
+      }
+
+      inFlight.add(orderId + ':extend');
+      let txHash: string;
+      try {
+        const result = await rpcClient.submitSignedTx({ signedXdr: signedExtendXdr, networkPassphrase });
+        txHash = result.txHash;
+      } catch (err) {
+        inFlight.delete(orderId + ':extend');
+        throw err;
+      }
+      inFlight.delete(orderId + ':extend');
+
+      // Post-confirmation: the escrow entry must still exist and be Held.
+      // extend_escrow_ttl only bumps the persistent-storage TTL — it must not
+      // change the escrow status, so the session stays 'deposited'.
+      const extendRecord = await escrowClient!.getEscrow(session.orderId);
+      if (extendRecord.status !== 'Held') {
+        res.status(400).json({
+          error: `On-chain status is ${extendRecord.status}, expected Held after TTL extension`,
+          txHash,
+        });
+        return;
+      }
+
+      res.json({ txHash, status: 'deposited', orderId });
+    } catch (err) {
+      inFlight.delete((req.params.orderId ?? '') + ':extend');
+      handleEscrowError(err, res, 'POST /escrow/:orderId/extend/submit');
+    }
+  });
+
   // ─── GET /api/escrow/:orderId ─────────────────────────────────────────────
 
   router.get('/escrow/:orderId', async (req: Request, res: Response) => {
@@ -1012,6 +1141,63 @@ function validateRefundArgs(
   const argCaller = decodeScVal(rawArgs[1]);
   if (typeof argCaller !== 'string' || argCaller !== callerAddress) {
     return `arg[1] caller mismatch: expected ${callerAddress}, got ${String(argCaller)}`;
+  }
+
+  return null;
+}
+
+/**
+ * Validate a signed extend_escrow_ttl transaction.
+ * method == "extend_escrow_ttl", arg[0] == session.orderId (single argument),
+ * tx.source == callerAddress (payer or merchant).
+ */
+function validateExtendArgs(
+  tx: import('@stellar/stellar-sdk').Transaction,
+  session: EscrowCheckoutSession,
+  callerAddress: string,
+): string | null {
+  if (tx.operations.length !== 1) {
+    return `Expected exactly 1 operation, got ${tx.operations.length}`;
+  }
+
+  const op = tx.operations[0]!;
+
+  if (tx.source !== callerAddress) {
+    return `Transaction source ${tx.source} does not match callerAddress ${callerAddress}`;
+  }
+
+  const extracted = extractInvokeContract(op);
+  if ('error' in extracted) return extracted.error;
+  const { ic, contractAddress } = extracted;
+
+  if (contractAddress !== session.contractId) {
+    return `Contract address mismatch: expected ${session.contractId}, got ${contractAddress}`;
+  }
+
+  const methodName = ic.functionName.toString();
+  if (methodName !== 'extend_escrow_ttl') {
+    return `Expected method "extend_escrow_ttl", got "${methodName}"`;
+  }
+
+  const rawArgs = ic.args;
+  if (rawArgs.length !== 1) {
+    return `Expected 1 extend_escrow_ttl argument, got ${rawArgs.length}`;
+  }
+
+  const argOrderId = decodeScVal(rawArgs[0]);
+  const expectedBytes = Buffer.from(session.orderId, 'hex');
+  let actualBytes: Buffer;
+  if (Buffer.isBuffer(argOrderId)) {
+    actualBytes = argOrderId;
+  } else if (argOrderId instanceof Uint8Array) {
+    actualBytes = Buffer.from(argOrderId);
+  } else if (argOrderId && typeof argOrderId === 'object' && 'data' in argOrderId) {
+    actualBytes = Buffer.from((argOrderId as { data: number[] }).data);
+  } else {
+    return `arg[0] order_id has unexpected type`;
+  }
+  if (!actualBytes.equals(expectedBytes)) {
+    return `arg[0] order_id mismatch: expected ${session.orderId}, got ${actualBytes.toString('hex')}`;
   }
 
   return null;

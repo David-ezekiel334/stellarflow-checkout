@@ -14,6 +14,8 @@ A Soroban smart contract that holds funds until a merchant releases them or a pa
 
 **TTL is not automatic.** Persistent storage entries on Stellar/Soroban expire if their TTL is not extended. The state-changing functions (`deposit`, `release`, `refund`) extend the TTL on each call. A held escrow that sits idle for longer than `TTL_EXTEND_TO` ledgers (≈ 2 years at 5 s/ledger) without any contract call will have its entry archived by the network. Archived entries cannot be queried by `get_escrow` and would appear as `NotFound`. Either the payer, the merchant, or an automated keeper bot must call `extend_escrow_ttl` periodically for long-running held escrows. This is not done automatically.
 
+**TTL extension is reachable over HTTP.** The checkout server exposes `extend_escrow_ttl` through `POST /api/escrow/:orderId/extend` (returns an unsigned XDR) and `POST /api/escrow/:orderId/extend/submit` (submits the wallet-signed XDR). The contract function itself still requires no on-chain auth — anyone may submit the transaction on-chain — but the server only builds and accepts extend transactions whose source account is the session's payer or merchant, and it validates the contract ID, method name, and single `order_id` argument before forwarding anything to the RPC. A successful call leaves the on-chain escrow status `Held`; it never moves funds or changes state.
+
 **Unaudited.** This contract has not been professionally audited. Use on mainnet is at your own risk.
 
 ---
@@ -37,6 +39,8 @@ The two modes operate independently. The escrow contract does not modify the Hor
 | `refund(order_id, caller)` | `caller` (must be payer or merchant) | `()` | `NotFound` (2), `AlreadyReleased` (3), `AlreadyRefunded` (4), `NotAuthorized` (6), `TimeoutNotElapsed` (7) |
 | `get_escrow(order_id)` | none | `EscrowRecord` | `NotFound` (2) |
 | `extend_escrow_ttl(order_id)` | none | `()` | `NotFound` (2) |
+
+`extend_escrow_ttl` is also exposed through the server's HTTP surface (`POST /api/escrow/:orderId/extend[/submit]`) — see the README escrow API section.
 
 ### Error codes
 

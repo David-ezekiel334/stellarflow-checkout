@@ -309,4 +309,81 @@ Both PRs were merged to `main` before the successful run documented here.
 
 ---
 
+## Extended coverage — NOT YET RUN (template)
+
+> **Status: this section is a template.** The script steps below were added to
+> `scripts/escrow-testnet-demo.ts` after the 2026-11-23 run and have **not**
+> been executed against a live network. Nothing in this section is evidence.
+> When the extended script is run, replace the placeholders below with the real
+> output, record every tx hash, and then (and only then) narrow the "What this
+> does NOT prove" lists in this file and in README.md.
+
+The extended script adds, after Orders A and B:
+
+### Order C — payer timeout refund
+
+1. `POST /api/escrow` with `timeoutLedgers: 20` (short timeout).
+2. Payer signs and submits the deposit → session `deposited`.
+3. Negative check: payer refund attempted before the unlock ledger — expected
+   to be rejected by the contract with `TimeoutNotElapsed` (code 7) and surfaced
+   by the server as an error response (HTTP 409, `code: "TimeoutNotElapsed"`).
+4. Poll the Soroban RPC `getLatestLedger` until the session's
+   `payerUnlockLedger` has been passed.
+5. `POST /api/escrow/:id/refund` with `callerAddress` = payer, payer signs,
+   `POST /api/escrow/:id/refund/submit` → session `refunded`.
+
+| Item | Value |
+|------|-------|
+| Order ID | _(pending run)_ |
+| Timeout ledgers requested | _(pending run)_ |
+| `payerUnlockLedger` observed | _(pending run)_ |
+| Early-refund rejection status / body | _(pending run)_ |
+| Latest ledger at refund time | _(pending run)_ |
+| Deposit tx hash | _(pending run)_ |
+| Payer timeout refund tx hash | _(pending run)_ |
+
+### Order D — TTL extension over HTTP
+
+1. `POST /api/escrow` (default timeout), payer deposits → session `deposited`.
+2. `POST /api/escrow/:id/extend` with `callerAddress` = payer → unsigned
+   `extend_escrow_ttl` XDR.
+3. Payer signs, `POST /api/escrow/:id/extend/submit` → response reports
+   `{ txHash, status: "deposited" }`.
+4. `GET /api/escrow/:id` → session still `deposited`, on-chain status `Held`.
+
+| Item | Value |
+|------|-------|
+| Order ID | _(pending run)_ |
+| Deposit tx hash | _(pending run)_ |
+| Extend tx hash | _(pending run)_ |
+| On-chain status after extend | _(pending run)_ |
+
+### Event inspection — `getEvents` by order-id topic
+
+After Orders A–D the script queries the RPC `getEvents` with a contract-event
+filter on each order's `order_id` topic (the base64 XDR of the 32-byte
+`BytesN<32>` ScVal) and prints the topics and data of every
+`Deposited`/`Released`/`Refunded` event found, asserting at least one
+state-transition event per topic filter.
+
+| Order | Events found | Topics/data summary |
+|-------|--------------|---------------------|
+| A | _(pending run)_ | _(pending run)_ |
+| B | _(pending run)_ | _(pending run)_ |
+| C | _(pending run)_ | _(pending run)_ |
+| D | _(pending run)_ | _(pending run)_ |
+
+### How to run the extended script
+
+Same prerequisites as the 2026-11-23 run (deployed contract ID, funded demo
+server, Friendbot-reachable network), plus patience for Order C: with
+`timeoutLedgers: 20` the script waits roughly 100 seconds of ledger progression
+before the payer refund can succeed. Capture output with:
+
+```bash
+npx ts-node scripts/escrow-testnet-demo.ts 2>&1 | tee testnet-proof-output.txt
+```
+
+---
+
 *Transaction hashes and IDs in this file are copied from the live run output above. This environment could not reach the Stellar testnet to re-verify them via RPC at the time of writing.*

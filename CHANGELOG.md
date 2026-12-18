@@ -12,6 +12,70 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-17 — feat/escrow-extend-endpoints-98
+
+**Changes:**
+- `packages/server/src/escrow-session.ts`: added
+  `EscrowClient.buildExtendXdr(orderIdHex, callerAddress)` — builds an unsigned
+  `extend_escrow_ttl` transaction with the single `order_id` argument (the
+  existing `_encodeArg` helper already encodes a 64-hex-char string as
+  `BytesN<32>` ScVal bytes).
+- `packages/server/src/escrow-router.ts`: added two endpoints,
+  `POST /api/escrow/:orderId/extend` (returns the unsigned extend XDR) and
+  `POST /api/escrow/:orderId/extend/submit` (submits the wallet-signed XDR).
+  Both are unauthenticated like `/refund`, validate `callerAddress` as the
+  session's payer or merchant (403 otherwise), require a `deposited` session
+  (409 otherwise, 404 unknown order, 503 unconfigured), and the submit path
+  validates the XDR exactly like release/refund: one `invokeContract`
+  operation, contract ID equal to the session's, method
+  `extend_escrow_ttl`, single argument equal to the session's order-id bytes,
+  transaction source equal to `callerAddress`, plus an in-flight guard keyed
+  `orderId + ':extend'`. A successful confirmation returns
+  `{ txHash, status: 'deposited' }` — the on-chain escrow status stays `Held`.
+- `packages/server/src/http-webhook-handler.ts`: restored the missing module
+  (exported by `packages/server/src/index.ts` and already covered by
+  `http-webhook-handler.test.ts`): `computeSignature()` HMAC-SHA256 helper and
+  `createHttpWebhookHandler()` with `X-StellarFlow-Signature` header, BigInt-safe
+  JSON serialisation, request timeout, and swallow-and-log delivery errors.
+  Without it `npm run typecheck` failed on `main`.
+- `scripts/escrow-testnet-demo.ts`: extended with Order C (payer timeout
+  refund: short `timeoutLedgers`, an early-refund negative check expecting
+  `TimeoutNotElapsed`, `getLatestLedger` polling until the session's
+  `payerUnlockLedger` passes, then the payer refund path → `refunded`),
+  Order D (deposit, `/extend` + `/extend/submit` → success with the session
+  staying `deposited`/`Held`), and an event-inspection step querying RPC
+  `getEvents` filtered by each order-id topic and printing the
+  Deposited/Released/Refunded events found. These steps have NOT been run on a
+  live network; `docs/testnet-proof.md` carries a clearly marked template
+  section for recording that run.
+- `scripts/tsconfig.json` + root `tsconfig.json`: added a composite TypeScript
+  project for `scripts/` so `npm run typecheck` covers the demo script.
+- Docs: README escrow API section documents the two extend endpoints (and the
+  endpoint count is now nine), plus a curl snippet and a security-note bullet;
+  `contracts/escrow/README.md` notes that TTL extension is now reachable over
+  HTTP; `docs/testnet-proof.md` gains the "Extended coverage — NOT YET RUN"
+  template; `docs/claims-audit.md` gains VERIFIED rows for the new endpoint
+  tests (live-run rows untouched).
+
+**Why:** The recorded live run proved deposit→release, deposit→merchant
+refund, and the wrong-merchant rejection only. The timeout-based payer
+refund, `extend_escrow_ttl`, and on-chain event inspection had no HTTP surface
+to be exercised through, so the proof script could not reach them.
+
+**Tests:**
+```
+npm run lint       ✅ exit 0
+npm run typecheck  ✅ exit 0 (now also covering scripts/escrow-testnet-demo.ts)
+npm test           ✅ all suites pass, including the new extend suites
+bash scripts/check_claims.sh ✅ all rows OK
+npm run test:contracts — not run here: no cargo/rustup toolchain in this
+  environment; the contract itself is unchanged by this PR.
+```
+
+Closes #98
+
+---
+
 ### 2026-12-17 — fix/widget-open-idempotency-50
 
 **Changes:**
