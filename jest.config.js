@@ -5,7 +5,8 @@ module.exports = {
     '<rootDir>/packages/server',
     '<rootDir>/packages/widget',
     '<rootDir>/packages/react',
-  ], 
+    '<rootDir>/packages/demo',
+  ],
   coverageDirectory: '<rootDir>/coverage',
   coverageProvider: 'v8',
 };

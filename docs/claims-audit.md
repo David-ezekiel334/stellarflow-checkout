@@ -43,8 +43,8 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Partial settlement: session stays `deposited` with decremented `remainingAmount`; terminal status only on final settlement | README.md § Partial settlement | `escrow-router.ts` release/refund submit post-confirmation path | `partial release keeps the session deposited with a decremented remainingAmount; final release ends fulfilled`, `partial refund keeps the session deposited with a decremented remainingAmount; final refund ends refunded` | VERIFIED |
 | EscrowRecord decoder reads the on-chain `remaining` balance | README.md § Contract behaviour | `escrow-session.ts` `_decodeEscrowRecord` | `decodes the remaining balance from the record map for a partially settled escrow`, `returns the remaining balance for a partially settled escrow` | VERIFIED |
 | buildReleaseXdr/buildRefundXdr encode the settlement amount as the trailing i128 argument | README.md § Escrow API reference | `escrow-session.ts` `buildReleaseXdr` / `buildRefundXdr` | `buildReleaseXdr encodes a partial settlement amount as the second release argument`, `buildRefundXdr encodes a partial settlement amount as the third refund argument` | VERIFIED |
-| Rate limiting: 60 req/min per IP on /api routes | README.md § Security model and limitations | `packages/demo/src/server.ts` | Configured in demo server; not under Jest. Claim says "as configured in `packages/demo/src/server.ts`" | REWORDED |
-| CORS: defaults to same-origin (false) unless CORS_ORIGIN set | README.md § Security model and limitations | `packages/demo/src/server.ts` | Configured in demo server; not under Jest. Claim is accurate but untested automatically | REWORDED |
+| Rate limiting: 60 req/min per IP on /api routes | README.md § Security model and limitations | `packages/demo/src/app.ts` `buildDemoApp` | `third request to /api returns 429 with injected limiterConfig` | VERIFIED |
+| CORS: defaults to same-origin (false) unless CORS_ORIGIN set | README.md § Security model and limitations | `packages/demo/src/app.ts` `buildDemoApp` | `GET /api/network with no origin configured has no Access-Control-Allow-Origin`, `OPTIONS preflight with corsOrigin set returns correct ACAO header` | VERIFIED |
 | /api/sessions requires Bearer key when SESSIONS_API_KEY set | README.md § Security model and limitations | `checkout-router.ts` | `returns 401 when sessionsApiKey is set and no Authorization header is provided` | VERIFIED |
 | POST /api/checkout returns a one-time per-session sessionToken (32 random bytes as hex) | README.md § Contract interface POST /api/checkout | `session-manager.ts` `createSession` | `returns a 64-hex-character sessionToken in the 201 response`, `assigns a distinct 64-hex session token to each session` | VERIFIED |
 | GET /api/checkout/:orderId returns the full payload only with the matching X-StellarFlow-Session-Token header | README.md § Contract interface GET /api/checkout/:orderId | `checkout-router.ts` GET handler + `auth.ts` `timingSafeEqualStrings` | `returns the full field set when the session token header matches` | VERIFIED |
@@ -140,7 +140,7 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Order IDs are cryptographically random, not predictable | SECURITY.md § Order-ID predictability | `escrow-router.ts` `generateOrderId` | `orderId is not derivable from sessionId` | VERIFIED |
 | All API endpoints validate input types and reject invalid values with 400 responses. | SECURITY.md § Input validation | `checkout-router.ts` `POST /api/checkout` fiatAmount guard | `POST /checkout returns 400 for fiatAmount: Infinity` | VERIFIED |
 | All API endpoints validate input types and reject invalid values with 400 responses (NaN). | SECURITY.md § Input validation | `checkout-router.ts` `POST /api/checkout` fiatAmount guard | `POST /checkout returns 400 for fiatAmount: NaN` | VERIFIED |
-| Rate limiting applied to /api routes | SECURITY.md § Rate limiting | `packages/demo/src/server.ts` | Configured in demo server; not under Jest | REWORDED |
+| Rate limiting applied to /api routes | SECURITY.md § Rate limiting | `packages/demo/src/app.ts` `buildDemoApp` | `third request to /api returns 429 with injected limiterConfig` | VERIFIED |
 | Session store in-memory (demo default); server restart loses state but on-chain funds safe | SECURITY.md § Session store persistence | `escrow-router.ts` `EscrowSessionStore` | `404 when session not found` | VERIFIED |
 
 ---
@@ -255,18 +255,9 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 
 ---
 
-## docs/api.md
-
-| Claim | Source § section | Implementing function/file | Test name | Status |
-|-------|-----------------|---------------------------|-----------|--------|
-| Every route in docs/api.md matches a registered Express route (drift guard) | docs/api.md (all sections) | `packages/server/src/checkout-router.ts`, `packages/server/src/escrow-router.ts` | `the documented and registered route sets are identical` | VERIFIED |
-
----
 
 
-
-
-1. **Rate limiting and CORS** are configured in the demo server (`packages/demo/src/server.ts`) which is not under Jest. The claims in README.md and SECURITY.md say "as configured in `packages/demo/src/server.ts`" rather than asserting a testable guarantee, and note that production deployments may differ.
+1. **Rate limiting and CORS** are now covered by the demo test suite (`packages/demo/src/__tests__/app.test.ts`). The specific claims cite `packages/demo/src/app.ts` `buildDemoApp` and are VERIFIED by Jest.
 
 2. **"Unaudited"** — this is a negative structural claim (no audit has been performed). There is no automated test for the absence of an audit.
 
