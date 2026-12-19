@@ -12,6 +12,21 @@ checklist.
 
 ## [Unreleased]
 
+### 2025-07-14 — fix/unified-error-shape-92
+
+**Changes:**
+- `packages/server/src/checkout-router.ts`: added `sendApiError(res, status, message, code?, detail?)` helper. All error paths in the classic router now call it, producing a uniform `{ error: string, code?: string, detail?: object }` envelope. No ad-hoc top-level keys remain on any error response.
+- `packages/server/src/escrow-router.ts`: added the same `sendApiError` helper. Updated `handleEscrowError` so contract errors emit `code: err.codeName` (replacing the old `code` field, same value) and RPC errors emit `code: err.kind` (replacing the old ad-hoc `kind` field). The on-chain mismatch path now returns `detail: { txHash, status }` instead of bare top-level `txHash` and `status` keys. All other inline error responses converted to `sendApiError`.
+- `packages/server/src/__tests__/checkout-router.test.ts`: updated existing tests to match new envelope; added shape tests: `classic 400: missing fiatAmount returns { error } envelope with no extra keys`, `classic 404: unknown orderId returns { error } envelope`.
+- `packages/server/src/__tests__/escrow-router.test.ts`: updated `EscrowRpcError(SIMULATION_FAILED)` test to assert `res.body.code` (was `res.body.kind`); updated mismatch test to assert `res.body.detail.status` (was `res.body.status`); added shape tests: `escrow contract-error 400: EscrowClientError carries code in the envelope`, `escrow RPC-error 502: EscrowRpcError carries code in the envelope (not "kind")`, `mismatch 400: on-chain mismatch carries txHash and status in detail`.
+- `docs/claims-audit.md`: added VERIFIED row for the unified error envelope.
+
+**Why:** Issue #92 — the classic router used `{ error }` for every error; the escrow router used `{ error, code }` for contract errors, `{ error, kind }` for RPC errors, and `{ error, txHash, status }` for the mismatch path. Clients that want to branch on failure type had to special-case each endpoint. The unified envelope (`code` for machine-readable discriminants, `detail` for structured extras) lets any client handle errors consistently. HTTP status codes are unchanged.
+
+**Limits:** Response shapes on success paths are unchanged. The `code` field on RPC errors now carries the kind string (e.g. `SIMULATION_FAILED`) in the same `code` key as contract errors; callers that previously read `res.body.kind` for RPC error routing must switch to `res.body.code`.
+
+closes #92
+
 ### 2025-07-14 — feat/webhook-retry-93
 
 **Changes:**

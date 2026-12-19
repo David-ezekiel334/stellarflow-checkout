@@ -41,6 +41,30 @@ import type { SessionManager } from './session-manager';
 import { timingSafeEqualStrings } from './auth';
 import { buildPaymentTx } from './tx-builder';
 
+// ─── Shared error helper ───────────────────────────────────────────────────────
+
+/**
+ * Send a uniform API error envelope.
+ *
+ * Shape: { error: string, code?: string, detail?: object }
+ *
+ * `code` carries a machine-readable category (e.g. a contract error name or
+ * RPC error kind). `detail` carries structured extras (e.g. { txHash, status })
+ * previously returned as top-level keys. HTTP status codes are unchanged.
+ */
+function sendApiError(
+  res: Response,
+  status: number,
+  message: string,
+  code?: string,
+  detail?: Record<string, unknown>,
+): void {
+  const body: { error: string; code?: string; detail?: Record<string, unknown> } = { error: message };
+  if (code !== undefined) body.code = code;
+  if (detail !== undefined) body.detail = detail;
+  res.status(status).json(body);
+}
+
 export interface CheckoutRouterOptions {
   sessionManager: SessionManager;
   quoteService: QuoteService;
@@ -88,11 +112,11 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
       };
 
       if (typeof fiatAmount !== 'number' || !isFinite(fiatAmount) || fiatAmount <= 0) {
-        res.status(400).json({ error: 'fiatAmount must be a positive number' });
+        sendApiError(res, 400, 'fiatAmount must be a positive number');
         return;
       }
       if (assetCode !== 'XLM' && assetCode !== 'USDC') {
-        res.status(400).json({ error: "assetCode must be 'XLM' or 'USDC'" });
+        sendApiError(res, 400, "assetCode must be 'XLM' or 'USDC'");
         return;
       }
 
@@ -139,7 +163,7 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
       });
     } catch (err) {
       console.error('[checkout] POST /checkout error:', err);
-      res.status(500).json({ error: 'Internal server error' });
+      sendApiError(res, 500, 'Internal server error');
     }
   });
 
@@ -149,13 +173,13 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
     try {
       const orderIdBig = parseOrderId(req.params.orderId);
       if (orderIdBig === null) {
-        res.status(400).json({ error: 'Invalid orderId' });
+        sendApiError(res, 400, 'Invalid orderId');
         return;
       }
 
       let session = await sessionManager.getSession(orderIdBig);
       if (!session) {
-        res.status(404).json({ error: 'Session not found' });
+        sendApiError(res, 404, 'Session not found');
         return;
       }
 
@@ -203,7 +227,7 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
       );
     } catch (err) {
       console.error('[checkout] GET /checkout/:orderId error:', err);
-      res.status(500).json({ error: 'Internal server error' });
+      sendApiError(res, 500, 'Internal server error');
     }
   });
 
@@ -226,27 +250,27 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
     try {
       const orderIdBig = parseOrderId(req.params.orderId);
       if (orderIdBig === null) {
-        res.status(400).json({ error: 'Invalid orderId' });
+        sendApiError(res, 400, 'Invalid orderId');
         return;
       }
 
       const { customerAddress } = req.body as { customerAddress?: unknown };
       if (typeof customerAddress !== 'string' || !StrKey.isValidEd25519PublicKey(customerAddress)) {
-        res.status(400).json({ error: 'customerAddress must be a valid Stellar public key (G...)' });
+        sendApiError(res, 400, 'customerAddress must be a valid Stellar public key (G...)');
         return;
       }
 
       const session = await sessionManager.getSession(orderIdBig);
       if (!session) {
-        res.status(404).json({ error: 'Session not found' });
+        sendApiError(res, 404, 'Session not found');
         return;
       }
       if (session.status !== 'pending') {
-        res.status(409).json({ error: `Session is ${session.status}, not pending` });
+        sendApiError(res, 409, `Session is ${session.status}, not pending`);
         return;
       }
       if (Date.now() > session.expiresAt) {
-        res.status(410).json({ error: 'Session quote has expired' });
+        sendApiError(res, 410, 'Session quote has expired');
         return;
       }
 
@@ -257,11 +281,11 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
       // Horizon account not found is a common user error — give a clearer message
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes('Not Found') || message.includes('404')) {
-        res.status(400).json({ error: 'Customer Stellar account not found or not funded' });
+        sendApiError(res, 400, 'Customer Stellar account not found or not funded');
         return;
       }
       console.error('[checkout] POST /checkout/:orderId/tx error:', err);
-      res.status(500).json({ error: 'Internal server error' });
+      sendApiError(res, 500, 'Internal server error');
     }
   });
 
@@ -291,27 +315,27 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
     try {
       const orderIdBig = parseOrderId(req.params.orderId);
       if (orderIdBig === null) {
-        res.status(400).json({ error: 'Invalid orderId' });
+        sendApiError(res, 400, 'Invalid orderId');
         return;
       }
 
       const { signedTxXdr } = req.body as { signedTxXdr?: unknown };
       if (typeof signedTxXdr !== 'string' || !signedTxXdr) {
-        res.status(400).json({ error: 'signedTxXdr is required' });
+        sendApiError(res, 400, 'signedTxXdr is required');
         return;
       }
 
       const session = await sessionManager.getSession(orderIdBig);
       if (!session) {
-        res.status(404).json({ error: 'Session not found' });
+        sendApiError(res, 404, 'Session not found');
         return;
       }
       if (session.status !== 'pending') {
-        res.status(409).json({ error: `Session is ${session.status}, not pending` });
+        sendApiError(res, 409, `Session is ${session.status}, not pending`);
         return;
       }
       if (Date.now() > session.expiresAt) {
-        res.status(410).json({ error: 'Session quote has expired' });
+        sendApiError(res, 410, 'Session quote has expired');
         return;
       }
 
@@ -320,13 +344,13 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
       try {
         tx = TransactionBuilder.fromXDR(signedTxXdr, NETWORK_PASSPHRASES[network]);
       } catch {
-        res.status(400).json({ error: 'Invalid transaction XDR' });
+        sendApiError(res, 400, 'Invalid transaction XDR');
         return;
       }
 
       // FeeBump transactions cannot be StellarFlow payment txs
       if (!('memo' in tx)) {
-        res.status(400).json({ error: 'FeeBump transactions are not accepted' });
+        sendApiError(res, 400, 'FeeBump transactions are not accepted');
         return;
       }
 
@@ -338,26 +362,20 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
         memo.type !== 'id' ||
         memo.value !== expectedMemoId
       ) {
-        res.status(400).json({
-          error: `Transaction memo mismatch: expected MEMO_ID ${expectedMemoId}, got type=${memo?.type} value=${memo?.value}`,
-        });
+        sendApiError(res, 400, `Transaction memo mismatch: expected MEMO_ID ${expectedMemoId}, got type=${memo?.type} value=${memo?.value}`);
         return;
       }
 
       // ── Validate operations ────────────────────────────────────────────────
       const ops = tx.operations;
       if (ops.length !== 1) {
-        res.status(400).json({
-          error: `Transaction must have exactly 1 operation, got ${ops.length}`,
-        });
+        sendApiError(res, 400, `Transaction must have exactly 1 operation, got ${ops.length}`);
         return;
       }
 
       const op = ops[0];
       if (op.type !== 'payment') {
-        res.status(400).json({
-          error: `Expected payment operation, got ${op.type}`,
-        });
+        sendApiError(res, 400, `Expected payment operation, got ${op.type}`);
         return;
       }
 
@@ -365,9 +383,7 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
 
       // Validate destination
       if (paymentOp.destination !== session.destination) {
-        res.status(400).json({
-          error: `Transaction destination mismatch: expected ${session.destination}`,
-        });
+        sendApiError(res, 400, `Transaction destination mismatch: expected ${session.destination}`);
         return;
       }
 
@@ -378,18 +394,14 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
           : new StellarAsset(session.asset.code, session.asset.issuer);
 
       if (!paymentOp.asset.equals(expectedAsset)) {
-        res.status(400).json({
-          error: `Transaction asset mismatch: expected ${expectedAsset.getCode()}`,
-        });
+        sendApiError(res, 400, `Transaction asset mismatch: expected ${expectedAsset.getCode()}`);
         return;
       }
 
       // Validate amount — normalise to 7dp for comparison
       const normalise = (s: string) => parseFloat(s).toFixed(7);
       if (normalise(paymentOp.amount) !== normalise(session.amount)) {
-        res.status(400).json({
-          error: `Transaction amount mismatch: expected ${session.amount}, got ${paymentOp.amount}`,
-        });
+        sendApiError(res, 400, `Transaction amount mismatch: expected ${session.amount}, got ${paymentOp.amount}`);
         return;
       }
 
@@ -418,11 +430,11 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes('transaction') || message.includes('horizon')) {
-        res.status(400).json({ error: `Transaction submission failed: ${message}` });
+        sendApiError(res, 400, `Transaction submission failed: ${message}`);
         return;
       }
       console.error('[checkout] POST /checkout/:orderId/submit error:', err);
-      res.status(500).json({ error: 'Internal server error' });
+      sendApiError(res, 500, 'Internal server error');
     }
   });
 
@@ -432,8 +444,9 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
     // If a sessionsApiKey is configured, require Bearer token auth.
     if (sessionsApiKey) {
       const auth = _req.headers['authorization'];
-      if (!auth || auth !== `Bearer ${sessionsApiKey}`) {
-        res.status(401).json({ error: 'Unauthorized' });
+      const provided = auth?.startsWith('Bearer ') ? auth.slice(7) : '';
+      if (!auth || !timingSafeEqualStrings(sessionsApiKey, provided)) {
+        sendApiError(res, 401, 'Unauthorized');
         return;
       }
     }
@@ -452,7 +465,7 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
       });
     } catch (err) {
       console.error('[checkout] GET /sessions error:', err);
-      res.status(500).json({ error: 'Internal server error' });
+      sendApiError(res, 500, 'Internal server error');
     }
   });
 
