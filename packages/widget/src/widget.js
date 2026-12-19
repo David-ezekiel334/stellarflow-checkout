@@ -317,7 +317,16 @@ async function apiFetch(url, method, body) {
   };
   if (body) opts.body = JSON.stringify(body);
   const res = await fetch(url, opts);
-  const json = await res.json();
+  // Error bodies are not guaranteed to be JSON: a proxy can return an HTML
+  // 502 page, and 204-style responses can carry an empty body. Parse
+  // defensively so callers never surface JSON parser internals.
+  let json;
+  try {
+    json = await res.json();
+  } catch {
+    const statusText = res.statusText ? ` ${res.statusText}` : '';
+    throw new Error(`HTTP ${res.status}${statusText}`);
+  }
   if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
   return json;
 }
@@ -383,7 +392,10 @@ class StellarFlowWidget {
       this.startExpiryCountdown();
       this.listenToKitState();
     } catch (err) {
-      this.showErrorModal(`Failed to create checkout session: ${err.message}`);
+      // The modal keeps the human-friendly prefix; the event carries the raw
+      // apiFetch error so integrators can branch on the HTTP status text
+      // (e.g. /^HTTP 5\d\d/) without parsing prose.
+      this.showErrorModal(`Failed to create checkout session: ${err.message}`, err.message);
       this.button.disabled = false;
     } finally {
       // Released on both the success and error paths so a later open() works.
@@ -577,11 +589,30 @@ class StellarFlowWidget {
   startPolling() {
     const { orderId } = this.sessionData;
     const apiUrl = this.config.apiUrl;
+    // Budget for transient failures: a single blip (or a handful) must not
+    // tear down the modal, but an unreachable API must not leave the customer
+    // staring at "Waiting for payment…" forever. Any successful response
+    // resets the budget; the fifth consecutive failure is terminal.
+    const MAX_CONSECUTIVE_FAILURES = 5;
+    let consecutiveFailures = 0;
     this.pollInterval = setInterval(async () => {
       try {
         const data = await apiFetch(`${apiUrl}/api/checkout/${orderId}`);
+        consecutiveFailures = 0;
         this.applyStatus(data.status, orderId);
-      } catch { /* ignore transient errors */ }
+      } catch {
+        consecutiveFailures += 1;
+        if (consecutiveFailures < MAX_CONSECUTIVE_FAILURES) return;
+        this.stopPolling();
+        const message = 'Connection lost — close this window and try again.';
+        const statusEl = document.getElementById(`sf-status-${orderId}`);
+        // Reuse the existing review_required styling so the terminal
+        // connection state reads like the other attention-requiring states.
+        this.setStatus(statusEl, 'review_required', message);
+        this.container.dispatchEvent(new CustomEvent('stellarflow:error', {
+          bubbles: true, detail: { message },
+        }));
+      }
     }, 3000);
   }
 
@@ -713,10 +744,10 @@ class StellarFlowWidget {
     this.modal = backdrop;
   }
 
-  showErrorModal(message) {
+  showErrorModal(message, eventMessage = message) {
     this.showModal(`<div class="sf-error">❌ ${message}</div>`);
     this.container.dispatchEvent(new CustomEvent('stellarflow:error', {
-      bubbles: true, detail: { message },
+      bubbles: true, detail: { message: eventMessage },
     }));
   }
 

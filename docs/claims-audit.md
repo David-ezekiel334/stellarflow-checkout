@@ -201,6 +201,17 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 
 ---
 
+## packages/widget
+
+| Claim | Source § section | Implementing function/file | Test name | Status |
+|-------|-----------------|---------------------------|-----------|--------|
+| Non-JSON error bodies surface an HTTP status message, never JSON parser internals | README.md § Embed the widget (error handling); widget.js `apiFetch` header | `packages/widget/src/widget.js` `apiFetch` | `apiFetch surfaces HTTP 502 for non-JSON error bodies, never parser internals` | VERIFIED |
+| Four consecutive failed status polls keep polling and leave the spinner state intact | widget.js `startPolling` failure budget | `packages/widget/src/widget.js` `startPolling` | `four consecutive failed polls keep polling and leave the spinner state intact` | VERIFIED |
+| The fifth consecutive failed poll stops polling, renders the connection-lost status, and dispatches exactly one error event | widget.js `startPolling` terminal branch | `packages/widget/src/widget.js` `startPolling` | `the fifth consecutive failed poll stops polling, renders the error status, and dispatches exactly one error event` | VERIFIED |
+| A successful poll between failures resets the consecutive-failure counter | widget.js `startPolling` reset on success | `packages/widget/src/widget.js` `startPolling` | `a successful poll between failures resets the consecutive-failure counter` | VERIFIED |
+
+---
+
 ## packages/react
 
 | Claim | Source § section | Implementing function/file | Test name | Status |
