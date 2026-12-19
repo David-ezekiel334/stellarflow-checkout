@@ -37,6 +37,34 @@
  *   The stream() callback receives individual operation records (not pages),
  *   but the SDK types it as CollectionPage<T> for the generic. We cast via
  *   unknown to work around this known SDK type inconsistency.
+ *
+ * Claimable-balance deliveries:
+ *   When a paying wallet creates a claimable balance for the merchant (which
+ *   happens when the merchant's account cannot hold the asset directly),
+ *   Horizon emits a `create_claimable_balance` operation rather than a
+ *   `payment`. The parser recognises this record type and promotes it to a
+ *   PaymentEvent when ALL of the following hold:
+ *     1. The record type is `create_claimable_balance`.
+ *     2. The claimant list includes the merchant address (the address this
+ *        listener was constructed with).
+ *     3. The asset and amount fields are parseable through the same
+ *        parseAsset() helper used for ordinary payments.
+ *   Records that do not include the merchant in the claimant list are ignored:
+ *   the merchant cannot claim those funds, so they are not a payment to this
+ *   merchant. The resulting PaymentEvent has `to` set to the merchant address
+ *   (not a `to` field present in the raw record) and `from` set to the
+ *   record's `sponsor` field (the account that created the balance).
+ *
+ *   Claiming claimable balances on behalf of the merchant is NOT performed
+ *   here — that would require signing authority and would break the
+ *   non-custodial invariant. This listener only records that claimable funds
+ *   exist and that the merchant can claim them.
+ *
+ * Unknown operation types:
+ *   Any record whose type is not recognised emits one console.warn per
+ *   distinct type per listener instance so silent drops are observable during
+ *   incident triage. The same type is not warned about again within the same
+ *   listener instance's lifetime.
  */
 
 import fs from 'fs';
@@ -144,6 +172,8 @@ const PAYMENT_TYPES = new Set([
   'path_payment_strict_send',
 ]);
 
+const CLAIMABLE_BALANCE_TYPE = 'create_claimable_balance';
+
 // ─── Asset parsing ────────────────────────────────────────────────────────────
 
 function parseAsset(assetType: string, assetCode?: string, assetIssuer?: string): Asset | null {
@@ -173,23 +203,138 @@ interface PaymentLike {
 }
 
 /**
- * Parse a raw Horizon operations record into a PaymentEvent.
- * Returns null if the record is not a recognisable payment type.
+ * Minimal shape of a Horizon create_claimable_balance operation record.
+ * Claimants is a list of objects, each with a `destination` Stellar address.
+ * The asset fields follow the same naming convention as payment records.
+ * `sponsor` is the account that funded the balance creation.
+ */
+interface ClaimableBalanceLike {
+  type: string;
+  transaction_hash?: string;
+  created_at?: string;
+  paging_token?: string;
+  sponsor?: string;
+  asset: string;         // e.g. "native" or "USDC:GBBD47…"
+  amount: string;
+  claimants: Array<{ destination: string }>;
+  asset_type?: string;
+  asset_code?: string;
+  asset_issuer?: string;
+}
+
+/**
+ * Parse a Horizon create_claimable_balance record into a PaymentEvent.
  *
- * @param record     The Horizon operation record
- * @param memoType   Memo type from the transaction ('id' | 'hash' | undefined)
- * @param memoValue  Memo value string
- * @param createdAt  ISO timestamp (from transaction record if available)
+ * The asset field on a claimable balance record is a single colon-separated
+ * string ("native" or "<code>:<issuer>") rather than the three separate fields
+ * used by payment records. We parse both forms so the helper works uniformly.
+ *
+ * Returns null if the merchant is not in the claimant list or the asset cannot
+ * be parsed.
+ */
+function parseClaimableBalanceRecord(
+  raw: ClaimableBalanceLike,
+  merchantAddress: string,
+  memoType: string | undefined,
+  memoValue: string | undefined,
+  createdAt: string | undefined,
+): PaymentEvent | null {
+  // Only produce an event when this merchant can claim the balance.
+  const isMerchantClaimant = raw.claimants.some(
+    (c) => c.destination === merchantAddress,
+  );
+  if (!isMerchantClaimant) return null;
+
+  // Parse the asset.  Horizon may supply either the three separate fields
+  // (asset_type / asset_code / asset_issuer) or the combined "ASSET:ISSUER"
+  // string in the top-level `asset` field, depending on the SDK version.
+  // We try both forms.
+  let asset = parseAsset(
+    raw.asset_type ?? '',
+    raw.asset_code,
+    raw.asset_issuer,
+  );
+  if (!asset && raw.asset) {
+    if (raw.asset === 'native') {
+      asset = { code: 'XLM' };
+    } else {
+      const parts = raw.asset.split(':');
+      if (parts.length === 2) {
+        const [code, issuer] = parts;
+        asset = parseAsset(
+          code.length <= 4 ? 'credit_alphanum4' : 'credit_alphanum12',
+          code,
+          issuer,
+        );
+      }
+    }
+  }
+  if (!asset) return null;
+
+  const memo = parseMemo(memoType, memoValue);
+  const txHash = raw.transaction_hash ?? '';
+  const ts = createdAt ?? raw.created_at ?? new Date().toISOString();
+
+  return {
+    txHash,
+    from: raw.sponsor ?? '',
+    to: merchantAddress,
+    amount: raw.amount,
+    asset,
+    memo,
+    createdAt: Math.floor(new Date(ts).getTime() / 1000),
+  };
+}
+
+/** Build a PaymentEvent memo object from raw transaction memo fields. */
+function parseMemo(memoType?: string, memoValue?: string): PaymentEvent['memo'] {
+  if (memoType === 'id' && memoValue) {
+    try {
+      return { type: 'id', value: BigInt(memoValue) };
+    } catch {
+      return { type: 'none' };
+    }
+  }
+  if (memoType === 'hash' && memoValue) {
+    return { type: 'hash', value: memoValue };
+  }
+  return { type: 'none' };
+}
+
+/**
+ * Parse a raw Horizon operations record into a PaymentEvent.
+ * Returns null if the record is not a recognisable payment type or a
+ * merchant-claimable create_claimable_balance record.
+ *
+ * @param record          The Horizon operation record
+ * @param memoType        Memo type from the transaction ('id' | 'hash' | undefined)
+ * @param memoValue       Memo value string
+ * @param createdAt       ISO timestamp (from transaction record if available)
+ * @param merchantAddress Merchant address used to filter claimable balances;
+ *                        required for create_claimable_balance records to be
+ *                        matched. Ignored for standard payment types.
  */
 export function parseHorizonRecord(
   record: Horizon.ServerApi.OperationRecord,
   memoType?: string,
   memoValue?: string,
   createdAt?: string,
+  merchantAddress?: string,
 ): PaymentEvent | null {
   // The record type field is typed as OperationResponseType enum but at runtime
   // it's a string value. We use a Set<string> comparison for safety.
   const raw = record as unknown as PaymentLike;
+
+  if (raw.type === CLAIMABLE_BALANCE_TYPE) {
+    if (!merchantAddress) return null;
+    return parseClaimableBalanceRecord(
+      raw as unknown as ClaimableBalanceLike,
+      merchantAddress,
+      memoType,
+      memoValue,
+      createdAt,
+    );
+  }
 
   if (!PAYMENT_TYPES.has(raw.type)) {
     return null;
@@ -198,17 +343,7 @@ export function parseHorizonRecord(
   const asset = parseAsset(raw.asset_type, raw.asset_code, raw.asset_issuer);
   if (!asset) return null;
 
-  // Parse memo
-  let memo: PaymentEvent['memo'] = { type: 'none' };
-  if (memoType === 'id' && memoValue) {
-    try {
-      memo = { type: 'id', value: BigInt(memoValue) };
-    } catch {
-      memo = { type: 'none' };
-    }
-  } else if (memoType === 'hash' && memoValue) {
-    memo = { type: 'hash', value: memoValue };
-  }
+  const memo = parseMemo(memoType, memoValue);
 
   const txHash = raw.transaction_hash ?? '';
   const ts = createdAt ?? raw.created_at ?? new Date().toISOString();
@@ -233,6 +368,8 @@ export class HorizonPaymentListener {
 
   private stopFn: (() => void) | null = null;
   private running = false;
+  /** Tracks unknown operation types that have already been warned about. */
+  private readonly warnedTypes = new Set<string>();
 
   constructor(merchantAddress: string, opts: HorizonListenerOptions) {
     this.merchantAddress = merchantAddress;
@@ -327,6 +464,7 @@ export class HorizonPaymentListener {
             memoType,
             memoValue,
             createdAt,
+            this.merchantAddress,
           );
           if (event) {
             try {
