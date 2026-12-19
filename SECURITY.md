@@ -217,6 +217,12 @@ Soroban smart contract. The following trust assumptions apply.
 - **Only payer or merchant can refund.** The `refund()` function explicitly checks
   that `caller == record.payer || caller == record.merchant` before calling
   `require_auth()`. Any other caller gets `NotAuthorized`.
+- **No over-settlement.** `release()` and `refund()` take an explicit `amount` that
+  must satisfy `0 < amount <= remaining`, where `remaining` is the balance the
+  escrow record still holds. A call above the remaining balance fails with
+  `InvalidAmount` (8) and moves no funds; the stored `remaining` is the
+  authoritative cap, so partial settlements can never drain more than was
+  deposited.
 - **No double-deposit.** Depositing with a duplicate `order_id` returns `AlreadyExists`
   without touching funds.
 
@@ -230,9 +236,14 @@ Soroban smart contract. The following trust assumptions apply.
   to have fulfilled and the payer disagrees, there is no on-chain dispute resolution.
   The payer's only recourse is to wait for the timeout and then call `refund()`. A
   future version may add a third-party arbiter role.
-- **All-or-nothing per order.** Partial releases or refunds are not supported in v0.2.
-  A refund always returns the full deposited amount. A release always sends the full
-  amount to the merchant.
+- **Partial settlement is bounded but not arbitrated.** `release()` and
+  `refund()` accept an amount up to the remaining balance, so a merchant can
+  release part of an order and refund the rest without either party waiting
+  for the timeout. The server validates the requested amount exactly like the
+  deposit amount (positive integer string, at most the session's remaining
+  balance) and rejects any submitted XDR whose amount argument differs from
+  the request or exceeds that balance. There is still no arbiter and no split
+  across multiple beneficiaries.
 - **The timeout is approximate.** The timeout is measured in ledger sequence numbers
   at ~5 s/ledger. Actual wall-clock time may differ slightly depending on network
   conditions. The `deposited_at` field in the escrow record is canonical — use
@@ -273,7 +284,17 @@ Failure on any check returns 400 and the XDR is discarded — nothing is sent to
 
 **Mitigation (post-confirmation on-chain check):** After `submitSignedTx` returns a hash, `getEscrow()` is called and the on-chain `payer/merchant/amount/token` are verified against the session a second time. A mismatch sets terminal status `mismatch` — the session is never marked `deposited`. This defence-in-depth guard catches any inconsistency that slips past XDR validation (e.g., a bug in the decoder).
 
-The same structural checks apply to release and refund submit endpoints (method name, contract ID, order\_id, tx source verified against session.merchantAddress / callerAddress).
+The same structural checks apply to release and refund submit endpoints (method name, contract ID, order\_id, tx source verified against session.merchantAddress / callerAddress), plus an amount check: the release/refund amount argument must equal the requested settlement amount exactly and must not exceed the session's remaining amount. Post-confirmation, the server reads the on-chain record and only maps the terminal statuses (`Released`/`Refunded`) when the record reports them; a partial settlement keeps the session `deposited` with the on-chain `remaining` balance copied into the session.
+
+### Settlement amount tampering (partial release/refund forgery)
+
+**Threat:** A merchant or payer signs a release/refund transaction whose amount argument is larger than the session's remaining balance (draining more than agreed, or failing on-chain with `InvalidAmount` after the fee was paid), or differs from the amount the server built into the unsigned XDR (e.g., a modified wallet flow submits a self-crafted transaction).
+
+**Mitigation (request validation):** `/release` and `/refund` accept an optional `amount` string validated exactly like the deposit amount — positive integer string in the token's smallest unit — and additionally `<= session.remainingAmount`. Omitting it settles the full remaining amount. An invalid or oversized amount returns 400 before any XDR is built.
+
+**Mitigation (XDR argument validation):** `/release/submit` requires exactly two release arguments (`order_id`, `amount`) and `/refund/submit` exactly three (`order_id`, `caller`, `amount`); the amount argument must equal the requested settlement amount (exact bigint comparison) and must not exceed `session.remainingAmount`. Legacy no-amount XDR shapes are rejected with 400.
+
+**Mitigation (post-confirmation remaining check):** After submission the server re-reads the escrow record. A partial operation must report status `Held` with the decremented `remaining`; only a record reporting `Released`/`Refunded` maps the session to `fulfilled`/`refunded`. The session's `remainingAmount` is updated from the on-chain value, so a later partial request is bounded by the real on-chain balance rather than a stale session copy.
 
 ### Order-ID predictability
 

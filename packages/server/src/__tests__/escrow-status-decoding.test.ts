@@ -58,7 +58,10 @@ const MERCHANT_KEY = Keypair.random().publicKey();
  * by the Soroban escrow contract.  The status field is encoded as a
  * single-element vec of a symbol — the real on-chain shape for unit variants.
  */
-function buildEscrowRecordScVal(statusTag: 'Held' | 'Released' | 'Refunded'): xdr.ScVal {
+function buildEscrowRecordScVal(
+  statusTag: 'Held' | 'Released' | 'Refunded',
+  remaining: bigint = 1_000_000n,
+): xdr.ScVal {
   return xdr.ScVal.scvMap([
     new xdr.ScMapEntry({
       key: xdr.ScVal.scvSymbol('amount'),
@@ -75,6 +78,10 @@ function buildEscrowRecordScVal(statusTag: 'Held' | 'Released' | 'Refunded'): xd
     new xdr.ScMapEntry({
       key: xdr.ScVal.scvSymbol('payer'),
       val: nativeToScVal(PAYER_KEY, { type: 'address' }),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('remaining'),
+      val: nativeToScVal(remaining, { type: 'i128' }),
     }),
     new xdr.ScMapEntry({
       key: xdr.ScVal.scvSymbol('status'),
@@ -101,6 +108,7 @@ function buildRecordWithRawStatus(statusVal: xdr.ScVal): xdr.ScVal {
     new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('deposited_at'), val: nativeToScVal(500, { type: 'u32' }) }),
     new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('merchant'), val: nativeToScVal(MERCHANT_KEY, { type: 'address' }) }),
     new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('payer'), val: nativeToScVal(PAYER_KEY, { type: 'address' }) }),
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('remaining'), val: nativeToScVal(1_000_000n, { type: 'i128' }) }),
     new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('status'), val: statusVal }),
     new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('timeout_ledgers'), val: nativeToScVal(100, { type: 'u32' }) }),
     new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('token'), val: nativeToScVal(TOKEN_ID, { type: 'address' }) }),
@@ -217,8 +225,27 @@ describe('_decodeEscrowRecord — real SDK-built shapes (via HttpSorobanRpcClien
     expect(record.merchant).toBe(MERCHANT_KEY);
     expect(record.token).toBe(TOKEN_ID);
     expect(record.amount).toBe(1_000_000n);
+    expect(record.remaining).toBe(1_000_000n);
     expect(record.deposited_at).toBe(500);
     expect(record.timeout_ledgers).toBe(100);
+  });
+
+  it('decodes the remaining balance from the record map for a partially settled escrow', async () => {
+    mockServerMethods.simulateTransaction.mockResolvedValue(
+      makeSimSuccessWithRetval(buildEscrowRecordScVal('Held', 400_000n)),
+    );
+
+    const { result } = await client.simulateContract({
+      contractId: CONTRACT_ID,
+      method: 'get_escrow',
+      args: [ORDER_ID_HEX],
+    });
+
+    const record = result as EscrowRecord;
+    expect(record.status).toBe('Held');
+    expect(record.remaining).toBe(400_000n);
+    // The original deposited amount is preserved alongside the balance.
+    expect(record.amount).toBe(1_000_000n);
   });
 
   // ── Invalid status shapes ───────────────────────────────────────────────────
@@ -325,6 +352,7 @@ describe('EscrowClient.getEscrow — full decode path with real ScVal input', ()
     expect(record.merchant).toBe(MERCHANT_KEY);
     expect(record.token).toBe(TOKEN_ID);
     expect(record.amount).toBe(1_000_000n);
+    expect(record.remaining).toBe(1_000_000n);
     expect(record.deposited_at).toBe(500);
     expect(record.timeout_ledgers).toBe(100);
   });

@@ -74,6 +74,7 @@ function makeEscrowRecord(overrides: Partial<EscrowRecord> = {}): EscrowRecord {
     payer: PAYER,
     merchant: MERCHANT,
     amount: DEPOSIT_AMOUNT,
+    remaining: DEPOSIT_AMOUNT,
     token: TOKEN,
     status: 'Held',
     deposited_at: 1_000,
@@ -171,13 +172,13 @@ describe('EscrowClient.release()', () => {
   it('invokes release with the order ID and merchant as signer', async () => {
     rpc.invokeContract.mockResolvedValue({ txHash: 'release-hash', status: 'success' });
 
-    const hash = await client.release(ORDER_ID_HEX, MERCHANT, noopSigner);
+    const hash = await client.release(ORDER_ID_HEX, MERCHANT, DEPOSIT_AMOUNT, noopSigner);
 
     expect(hash).toBe('release-hash');
     expect(rpc.invokeContract).toHaveBeenCalledWith(
       expect.objectContaining({
         method: 'release',
-        args: [ORDER_ID_HEX],
+        args: [ORDER_ID_HEX, DEPOSIT_AMOUNT],
         signerAddress: MERCHANT,
       }),
     );
@@ -190,7 +191,7 @@ describe('EscrowClient.release()', () => {
       errorCode: ESCROW_ERROR_CODES.AlreadyReleased,
     });
 
-    await expect(client.release(ORDER_ID_HEX, MERCHANT, noopSigner)).rejects.toMatchObject({
+    await expect(client.release(ORDER_ID_HEX, MERCHANT, DEPOSIT_AMOUNT, noopSigner)).rejects.toMatchObject({
       name: 'EscrowClientError',
       operation: 'release',
       code: ESCROW_ERROR_CODES.AlreadyReleased,
@@ -205,7 +206,7 @@ describe('EscrowClient.release()', () => {
       errorCode: ESCROW_ERROR_CODES.AlreadyRefunded,
     });
 
-    await expect(client.release(ORDER_ID_HEX, MERCHANT, noopSigner)).rejects.toMatchObject({
+    await expect(client.release(ORDER_ID_HEX, MERCHANT, DEPOSIT_AMOUNT, noopSigner)).rejects.toMatchObject({
       code: ESCROW_ERROR_CODES.AlreadyRefunded,
       codeName: 'AlreadyRefunded',
     });
@@ -219,7 +220,7 @@ describe('EscrowClient.release()', () => {
     });
 
     await expect(
-      client.release('0000000000000000000000000000000000000000000000000000000000000099', MERCHANT, noopSigner),
+      client.release('0000000000000000000000000000000000000000000000000000000000000099', MERCHANT, DEPOSIT_AMOUNT, noopSigner),
     ).rejects.toMatchObject({ code: ESCROW_ERROR_CODES.NotFound });
   });
 });
@@ -238,13 +239,13 @@ describe('EscrowClient.refund()', () => {
   it('merchant voluntary refund — invokes refund with merchant as caller and signer', async () => {
     rpc.invokeContract.mockResolvedValue({ txHash: 'refund-hash', status: 'success' });
 
-    const hash = await client.refund(ORDER_ID_HEX, MERCHANT, noopSigner);
+    const hash = await client.refund(ORDER_ID_HEX, MERCHANT, DEPOSIT_AMOUNT, noopSigner);
 
     expect(hash).toBe('refund-hash');
     expect(rpc.invokeContract).toHaveBeenCalledWith(
       expect.objectContaining({
         method: 'refund',
-        args: [ORDER_ID_HEX, MERCHANT],
+        args: [ORDER_ID_HEX, MERCHANT, DEPOSIT_AMOUNT],
         signerAddress: MERCHANT,
       }),
     );
@@ -253,11 +254,11 @@ describe('EscrowClient.refund()', () => {
   it('payer refund after timeout — invokes refund with payer as caller and signer', async () => {
     rpc.invokeContract.mockResolvedValue({ txHash: 'payer-refund-hash', status: 'success' });
 
-    const hash = await client.refund(ORDER_ID_HEX, PAYER, noopSigner);
+    const hash = await client.refund(ORDER_ID_HEX, PAYER, DEPOSIT_AMOUNT, noopSigner);
 
     expect(rpc.invokeContract).toHaveBeenCalledWith(
       expect.objectContaining({
-        args: [ORDER_ID_HEX, PAYER],
+        args: [ORDER_ID_HEX, PAYER, DEPOSIT_AMOUNT],
         signerAddress: PAYER,
       }),
     );
@@ -271,7 +272,7 @@ describe('EscrowClient.refund()', () => {
       errorCode: ESCROW_ERROR_CODES.TimeoutNotElapsed,
     });
 
-    await expect(client.refund(ORDER_ID_HEX, PAYER, noopSigner)).rejects.toMatchObject({
+    await expect(client.refund(ORDER_ID_HEX, PAYER, DEPOSIT_AMOUNT, noopSigner)).rejects.toMatchObject({
       code: ESCROW_ERROR_CODES.TimeoutNotElapsed,
       codeName: 'TimeoutNotElapsed',
     });
@@ -285,7 +286,7 @@ describe('EscrowClient.refund()', () => {
     });
 
     const randomAddress = 'GXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
-    await expect(client.refund(ORDER_ID_HEX, randomAddress, noopSigner)).rejects.toMatchObject({
+    await expect(client.refund(ORDER_ID_HEX, randomAddress, DEPOSIT_AMOUNT, noopSigner)).rejects.toMatchObject({
       code: ESCROW_ERROR_CODES.NotAuthorized,
       codeName: 'NotAuthorized',
     });
@@ -343,6 +344,17 @@ describe('EscrowClient.getEscrow()', () => {
     expect(record.status).toBe('Refunded');
   });
 
+  it('returns the remaining balance for a partially settled escrow', async () => {
+    rpc.simulateContract.mockResolvedValue({
+      result: makeEscrowRecord({ status: 'Held', remaining: 250_000n }),
+    });
+
+    const record = await client.getEscrow(ORDER_ID_HEX);
+    expect(record.remaining).toBe(250_000n);
+    // The original deposited amount stays readable after partial settlement.
+    expect(record.amount).toBe(DEPOSIT_AMOUNT);
+  });
+
   it('does NOT call invokeContract (must be read-only)', async () => {
     rpc.simulateContract.mockResolvedValue({ result: makeEscrowRecord() });
 
@@ -383,31 +395,47 @@ describe('EscrowClient unsigned XDR builders (non-custodial write path)', () => 
   });
 
   it('buildReleaseXdr calls buildUnsignedContractTx with release method and merchant as caller', async () => {
-    const result = await client.buildReleaseXdr(ORDER_ID_HEX, MERCHANT);
+    const result = await client.buildReleaseXdr(ORDER_ID_HEX, MERCHANT, DEPOSIT_AMOUNT);
 
     expect(rpc.buildUnsignedContractTx).toHaveBeenCalledWith(
       expect.objectContaining({
         contractId: CONTRACT_ID,
         method: 'release',
         callerAddress: MERCHANT,
-        args: [ORDER_ID_HEX],
+        args: [ORDER_ID_HEX, DEPOSIT_AMOUNT],
       }),
     );
     expect(result.unsignedXdr).toBe(UNSIGNED_XDR);
   });
 
   it('buildRefundXdr calls buildUnsignedContractTx with refund method and caller as both arg and caller', async () => {
-    const result = await client.buildRefundXdr(ORDER_ID_HEX, PAYER);
+    const result = await client.buildRefundXdr(ORDER_ID_HEX, PAYER, DEPOSIT_AMOUNT);
 
     expect(rpc.buildUnsignedContractTx).toHaveBeenCalledWith(
       expect.objectContaining({
         contractId: CONTRACT_ID,
         method: 'refund',
         callerAddress: PAYER,
-        args: [ORDER_ID_HEX, PAYER],
+        args: [ORDER_ID_HEX, PAYER, DEPOSIT_AMOUNT],
       }),
     );
     expect(result.unsignedXdr).toBe(UNSIGNED_XDR);
+  });
+
+  it('buildReleaseXdr encodes a partial settlement amount as the second release argument', async () => {
+    await client.buildReleaseXdr(ORDER_ID_HEX, MERCHANT, 250_000n);
+
+    const call = rpc.buildUnsignedContractTx.mock.calls[0]![0];
+    expect(call.method).toBe('release');
+    expect(call.args).toEqual([ORDER_ID_HEX, 250_000n]);
+  });
+
+  it('buildRefundXdr encodes a partial settlement amount as the third refund argument', async () => {
+    await client.buildRefundXdr(ORDER_ID_HEX, PAYER, 125_000n);
+
+    const call = rpc.buildUnsignedContractTx.mock.calls[0]![0];
+    expect(call.method).toBe('refund');
+    expect(call.args).toEqual([ORDER_ID_HEX, PAYER, 125_000n]);
   });
 
   it('buildExtendXdr calls buildUnsignedContractTx with extend_escrow_ttl method and the single order_id argument', async () => {
@@ -463,6 +491,7 @@ describe('EscrowCheckoutSession lifecycle — mock end-to-end', () => {
       merchantAddress: MERCHANT,
       tokenContractId: TOKEN,
       amount: DEPOSIT_AMOUNT.toString(),
+      remainingAmount: DEPOSIT_AMOUNT.toString(),
       requestedTimeoutLedgers: 0,
       network: 'testnet',
       status: 'pending',
@@ -495,7 +524,7 @@ describe('EscrowCheckoutSession lifecycle — mock end-to-end', () => {
 
     // Step 3: Merchant releases funds after fulfilment
     rpc.invokeContract.mockResolvedValueOnce({ txHash: 'release-hash', status: 'success' });
-    const releaseHash = await client.release(session.orderId, session.merchantAddress, noopSigner);
+    const releaseHash = await client.release(session.orderId, session.merchantAddress, BigInt(session.remainingAmount), noopSigner);
     expect(releaseHash).toBe('release-hash');
 
     // Step 4: Confirm release by reading on-chain status → session becomes 'fulfilled'
@@ -530,7 +559,7 @@ describe('EscrowCheckoutSession lifecycle — mock end-to-end', () => {
 
     // Step 3: Merchant decides to refund (e.g. stock out, can't fulfil)
     rpc.invokeContract.mockResolvedValueOnce({ txHash: 'refund-hash', status: 'success' });
-    const refundHash = await client.refund(session.orderId, session.merchantAddress, noopSigner);
+    const refundHash = await client.refund(session.orderId, session.merchantAddress, BigInt(session.remainingAmount), noopSigner);
     expect(refundHash).toBe('refund-hash');
 
     // Step 4: Confirm refund by querying on-chain status
@@ -545,7 +574,7 @@ describe('EscrowCheckoutSession lifecycle — mock end-to-end', () => {
   it('double release is blocked by the contract', async () => {
     // First release succeeds
     rpc.invokeContract.mockResolvedValueOnce({ txHash: 'release-hash', status: 'success' });
-    await client.release(session.orderId, MERCHANT, noopSigner);
+    await client.release(session.orderId, MERCHANT, DEPOSIT_AMOUNT, noopSigner);
 
     // Second release fails with AlreadyReleased
     rpc.invokeContract.mockResolvedValueOnce({
@@ -554,7 +583,7 @@ describe('EscrowCheckoutSession lifecycle — mock end-to-end', () => {
       errorCode: ESCROW_ERROR_CODES.AlreadyReleased,
     });
 
-    await expect(client.release(session.orderId, MERCHANT, noopSigner)).rejects.toMatchObject({
+    await expect(client.release(session.orderId, MERCHANT, DEPOSIT_AMOUNT, noopSigner)).rejects.toMatchObject({
       code: ESCROW_ERROR_CODES.AlreadyReleased,
     });
   });

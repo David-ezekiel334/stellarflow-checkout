@@ -366,11 +366,23 @@ the existing Horizon-based flow — it does NOT replace it.
 ### State machine
 
 ```
-        deposit()
-  (new) ─────────▶ Held ──── release() [merchant] ──▶ Released
-                     └───── refund()  [merchant, any time]    ──▶ Refunded
-                     └───── refund()  [payer, after timeout]  ──▶ Refunded
+                    deposit(payer, merchant, amount, token, order_id, timeout_ledgers)
+  (new) ─────────▶ Held ──── release(order_id, amount) [merchant] ──┐
+                     │       refund(order_id, caller, amount)      │ any call whose
+                     │         [merchant, any time]                │ amount < remaining
+                     │         [payer, after timeout]             │ keeps status Held
+                     │                                           │ (remaining shrinks)
+                     └── first call that brings remaining to 0 ───┘
+                              ├── status Released (release path)
+                              └── status Refunded (refund path)
 ```
+
+The escrow record stores `amount` (the original deposit) and `remaining` (the
+balance still held, initialised to `amount`). `release(order_id, amount)` and
+`refund(order_id, caller, amount)` require `0 < amount <= remaining`; they
+transfer exactly that amount, decrement `remaining`, and stay `Held` while
+`remaining > 0`. The call that empties the balance writes the terminal status
+before the token transfer.
 
 ### Auth model
 
@@ -421,19 +433,22 @@ Explicitly NOT built in this version — see roadmap in README:
 
 - **Third-party arbitration**: no external arbiter role. Disputes beyond
   "merchant voluntarily refunds" or "payer waits for timeout" require off-chain
-  resolution in v0.2.
-- **Partial releases/refunds**: all-or-nothing per `order_id`. A partial release
-  would require a more complex contract design (splitting the escrow, new state
-  machine) — deferred to a future version.
+  resolution in v0.2. Partial settlement (a single amount per release/refund
+  call, bounded by the remaining balance) is built; multi-party splits are not.
 
 ### TypeScript integration
 
 The `EscrowClient` in `packages/server/src/escrow-session.ts` provides:
 
 - `deposit()` — builds and submits the deposit invocation (payer signs)
-- `release()` — builds and submits the release invocation (merchant signs)
-- `refund()` — builds and submits the refund invocation (payer or merchant signs)
-- `getEscrow()` — reads the on-chain record via contract simulation (no auth)
+- `release(orderId, merchantAddress, amount)` — builds and submits the release invocation (merchant signs); `amount` is the settlement amount, `remaining` for a full release
+- `refund(orderId, callerAddress, amount)` — builds and submits the refund invocation (payer or merchant signs); same amount semantics as release
+- `buildReleaseXdr(orderId, merchantAddress, amount)` / `buildRefundXdr(orderId, callerAddress, amount)` — unsigned-XDR variants for the HTTP write path, encoding the amount as the trailing i128 argument
+- `getEscrow()` — reads the on-chain record (including `remaining`) via contract simulation (no auth)
+
+The `EscrowRecord` decoder requires the `remaining` field; `EscrowCheckoutSession`
+carries `remainingAmount` (bigint string), set to the deposit amount at creation
+and decremented from the on-chain record after each confirmed partial operation.
 
 The `SorobanRpcClient` interface is injected, allowing full mock coverage in tests
 without real network calls. The non-custodial invariant is preserved: all signing
@@ -509,20 +524,24 @@ Customer Browser / Wallet                 StellarFlow Server              Soroba
         │◀── { status, onChain: { Held, ... } }──│◀── EscrowRecord ──────────────│
         │                                        │                               │
         │ 5. Merchant: POST /api/escrow/:id/release                              │
-        │   { merchantAddress }                  │                               │
-        │───────────────────────────────────────▶│ buildUnsignedContractTx       │
+        │   { merchantAddress, amount? }       │                               │
+        │───────────────────────────────────────▶│ validate amount ≤ remaining  │
+        │                                        │ buildUnsignedContractTx      │
         │                                        │──────────────────────────────▶│
-        │◀── { unsignedReleaseXdr } ─────────────│◀── unsignedXdr ───────────────│
+        │◀── { unsignedReleaseXdr, amount,     ──│◀── unsignedXdr ───────────────│
+        │     remainingAmount }                 │                               │
         │                                        │                               │
         │ 6. Merchant wallet signs XDR           │                               │
         │    (no key sent to server)             │                               │
         │                                        │                               │
         │ 7. POST /api/escrow/:id/release/submit │                               │
-        │   { signedReleaseXdr }                 │                               │
+        │   { signedReleaseXdr, amount? }        │                               │
         │───────────────────────────────────────▶│ validate XDR                  │
         │                                        │ submitSignedTx ───────────────▶
         │                                        │ getEscrow() verify ───────────▶
         │◀── { txHash, status: 'fulfilled' } ────│                               │ funds → merchant
+        │   (partial: status 'deposited',        │                               │
+        │    remainingAmount decremented)        │                               │
 ```
 
 ### Non-custodial split
@@ -557,19 +576,20 @@ Before forwarding a signed deposit XDR to the chain, the server decodes every ar
 
 After confirmation, `getEscrow()` re-reads the on-chain record and verifies payer/merchant/amount/token before setting `deposited`. Mismatch → terminal `mismatch` status.
 
-The same structural checks (1–7) apply to release/submit and refund/submit.
+The same structural checks (1–7) apply to release/submit and refund/submit, plus an amount check: the release XDR must carry exactly two arguments (`order_id`, `amount`) and the refund XDR exactly three (`order_id`, `caller`, `amount`), with the amount argument equal to the requested settlement amount (exact bigint) and no greater than `session.remainingAmount`. Omitting `amount` in the request body settles the full remaining amount.
 
 ### Session status lifecycle
 
 ```
-pending ──(submit + on-chain verified)──▶ deposited ──(release/submit)──▶ fulfilled
+pending ──(submit + on-chain verified)──▶ deposited ──(release/submit settles remainder)──▶ fulfilled
    │                                          │
-   └──(POLL_TIMEOUT: stays pending)           └──(refund/submit)──▶ refunded
-   │
-   └──(on-chain record mismatch)──▶ mismatch  (terminal)
+   └──(POLL_TIMEOUT: stays pending)           ├──(partial release/refund: stays deposited,
+   │                                          │   remainingAmount decremented)
+   └──(on-chain record mismatch)──▶ mismatch  └──(refund/submit settles remainder)──▶ refunded
+                                                              (terminal — investigate stays on mismatch)
 ```
 
-The session status is the server's view. The on-chain status (from `get_escrow`) is canonical. `GET /api/escrow/:id` reconciles them — only if on-chain payer/merchant/amount/token match the session does the server adopt the on-chain status.
+The session status is the server's view. The on-chain status (from `get_escrow`) is canonical. `GET /api/escrow/:id` reconciles them — only if on-chain payer/merchant/amount/token match the session does the server adopt the on-chain status. A partial settlement leaves the on-chain record `Held`, so the session stays `deposited` while `remainingAmount` tracks the on-chain `remaining` balance.
 
 ### 503 guard
 
@@ -631,20 +651,23 @@ Customer Browser / Wallet           StellarFlow Server          Soroban RPC / Ch
         │◀── { status, onChain:{Held,...} } │◀── EscrowRecord ──────────│
         │                                   │                           │
         │ 5. POST /api/escrow/:id/release   │                           │
-        │   { merchantAddress }             │                           │
+        │   { merchantAddress, amount? }    │                           │
         │──────────────────────────────────▶│ buildUnsignedContractTx   │
         │                                   │──────────────────────────▶│
-        │◀── { unsignedReleaseXdr } ────────│◀── unsignedXdr ───────────│
+        │◀── { unsignedReleaseXdr, amount, ─│◀── unsignedXdr ───────────│
+        │     remainingAmount }             │                           │
         │                                   │                           │
         │ 6. Merchant wallet signs XDR      │                           │
         │    (no key sent to server)        │                           │
         │                                   │                           │
         │ 7. POST /api/escrow/:id/release/submit                        │
-        │   { signedReleaseXdr }            │                           │
+        │   { signedReleaseXdr, amount? }   │                           │
         │──────────────────────────────────▶│ validate XDR              │
         │                                   │ submitSignedTx ───────────▶
         │                                   │ getEscrow() verify ───────▶
         │◀── { txHash, status:fulfilled } ──│                   funds → merchant
+        │   (partial: status:deposited,    │                           │
+        │    remainingAmount decremented)   │                           │
 ```
 
 ### Non-custodial split
@@ -679,16 +702,16 @@ Before forwarding a signed deposit XDR to the chain, the server decodes and veri
 
 After `submitSignedTx` confirms, `getEscrow()` re-reads the on-chain record and verifies payer/merchant/amount/token match the session before setting status to `deposited`. Mismatch → terminal `mismatch` status.
 
-The same structural checks (1–7) apply to release/submit and refund/submit, with method == `"release"` / `"refund"`, tx source verified, and the order\_id argument checked exactly.
+The same structural checks (1–7) apply to release/submit and refund/submit, with method == `"release"` / `"refund"`, tx source verified, and the order\_id argument checked exactly. Additionally the release/refund amount argument must equal the requested settlement amount exactly and be `<= session.remainingAmount`; requests may omit `amount`, which settles the full remaining balance.
 
 ### Session status lifecycle
 
 ```
-pending ──(submit succeeds + on-chain verified)──▶ deposited ──(release tx)──▶ fulfilled
+pending ──(submit succeeds + on-chain verified)──▶ deposited ──(release tx settles remainder)──▶ fulfilled
    │                                                   │
-   └──(submit fails)──▶ (stays pending, retryable)     └──(refund tx)──▶ refunded
-   │
-   └──(on-chain record mismatch after confirm)──▶ mismatch  (terminal — investigate)
+   └──(submit fails)──▶ (stays pending, retryable)     ├──(partial release/refund: stays deposited,
+   │                                                   │   remainingAmount tracks on-chain remaining)
+   └──(on-chain record mismatch after confirm)──▶ mismatch  └──(refund tx settles remainder)──▶ refunded
 ```
 
 The session status is the server's view. The on-chain status (from `get_escrow`) is canonical. `GET /api/escrow/:id` reconciles them — if the on-chain record matches the session's payer/merchant/amount/token, the on-chain status is adopted. If they don't match, a `reconcileError` is returned and the session is NOT promoted.
