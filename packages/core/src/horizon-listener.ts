@@ -329,7 +329,16 @@ export class HorizonPaymentListener {
             createdAt,
           );
           if (event) {
-            await Promise.resolve(onPayment(event));
+            try {
+              await Promise.resolve(onPayment(event));
+            } catch (err) {
+              const error = err instanceof Error ? err : new Error(String(err));
+              if (onError) {
+                onError(error);
+              } else {
+                console.error('[horizon-listener] payment callback threw:', error);
+              }
+            }
           }
         },
         onerror: (err: unknown) => {

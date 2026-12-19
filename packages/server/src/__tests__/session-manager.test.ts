@@ -257,10 +257,34 @@ describe('SessionManager.markPaid', () => {
 // ─── SessionManager.markReviewRequired ───────────────────────────────────────
 
 describe('SessionManager.markReviewRequired', () => {
-  it('transitions status to review_required', async () => {
+  it('transitions status to wrong_asset for wrong_asset input', async () => {
     const { manager } = makeManager();
     const s = await createSession(manager);
     await manager.markReviewRequired(s.orderId, 'txhash', 'wrong asset', 'wrong_asset');
+    const updated = await manager.getSession(s.orderId);
+    expect(updated!.status).toBe('wrong_asset');
+  });
+
+  it('transitions status to underpayment for underpayment input', async () => {
+    const { manager } = makeManager();
+    const s = await createSession(manager);
+    await manager.markReviewRequired(s.orderId, 'txhash', 'sent 50, expected 100', 'underpayment');
+    const updated = await manager.getSession(s.orderId);
+    expect(updated!.status).toBe('underpayment');
+  });
+
+  it('transitions status to review_required for review_required input', async () => {
+    const { manager } = makeManager();
+    const s = await createSession(manager);
+    await manager.markReviewRequired(s.orderId, 'txhash', 'manual review needed', 'review_required');
+    const updated = await manager.getSession(s.orderId);
+    expect(updated!.status).toBe('review_required');
+  });
+
+  it('stores review_required for expired input (not expired status)', async () => {
+    const { manager } = makeManager();
+    const s = await createSession(manager);
+    await manager.markReviewRequired(s.orderId, 'txhash', 'quote expired', 'expired');
     const updated = await manager.getSession(s.orderId);
     expect(updated!.status).toBe('review_required');
   });
@@ -358,6 +382,35 @@ describe('Multiple webhook handlers', () => {
     await manager.markPaid(s.orderId, 'hash');
 
     expect(resolved).toBe(true);
+  });
+
+  it('a rejecting first handler does not stop later handlers from receiving the event', async () => {
+    const store = new InMemorySessionStore();
+    const manager = new SessionManager(store);
+    const received: number[] = [];
+
+    manager.onWebhook(async () => { throw new Error('handler 0 failed'); });
+    manager.onWebhook(() => { received.push(1); });
+    manager.onWebhook(() => { received.push(2); });
+
+    const s = await createSession(manager);
+    // markPaid must resolve even though handler 0 throws
+    await expect(manager.markPaid(s.orderId, 'hash')).resolves.toBeUndefined();
+    expect(received).toEqual([1, 2]);
+  });
+
+  it('status write completes even when a webhook handler throws', async () => {
+    const store = new InMemorySessionStore();
+    const manager = new SessionManager(store);
+
+    manager.onWebhook(async () => { throw new Error('handler failed'); });
+
+    const s = await createSession(manager);
+    await manager.markPaid(s.orderId, 'hash');
+
+    // The status must have been persisted before the webhook was attempted
+    const updated = await manager.getSession(s.orderId);
+    expect(updated!.status).toBe('paid');
   });
 });
 

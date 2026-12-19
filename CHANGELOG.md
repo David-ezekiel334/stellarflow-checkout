@@ -12,19 +12,18 @@ checklist.
 
 ## [Unreleased]
 
-### 2026-12-21 — fix/order-id-restart-124
+### 2026-12-21 — fix/review-status-passthrough-125
 
 **Changes:**
-- `packages/server/src/session-manager.ts`: added `nextOrderId(): Promise<bigint>` to the `SessionStore` interface. `InMemorySessionStore` moves its private `orderIdCounter` field here and implements `nextOrderId()` with the same in-process incrementing semantics. `SessionManager.createSession()` now calls `await this.store.nextOrderId()` instead of the removed private `nextOrderId()` method on the manager, so the store is always the authority on what the next ID is.
-- `packages/server/src/sqlite-store.ts`: `SqliteSessionStore` implements `nextOrderId()`. The constructor seeds an in-process `orderIdCounter` from `MAX(CAST(order_id AS INTEGER))` read once on open, then increments it in-process on each call, so a process restart always continues above the highest ID already persisted. `create()` changed from `INSERT OR REPLACE INTO sessions` to `INSERT INTO sessions`, so a duplicate `order_id` raises a SQLite constraint error instead of silently overwriting the earlier row.
-- `packages/server/src/__tests__/sqlite-store.test.ts`: added `describe('SqliteSessionStore — nextOrderId and restart simulation')` with tests for: fresh empty store returns 1n; successive calls advance; a manager over a file already holding IDs 1–3 assigns 4 as the next ID; a session created before reopen is still returned by the second instance; creating a session whose ID already exists throws instead of overwriting.
-- `packages/server/src/__tests__/session-manager.test.ts`: added test proving that a manager whose store's `nextOrderId()` starts at 100 assigns 100 as the next session orderId.
+- `packages/server/src/session-manager.ts`: `markReviewRequired()` now calls `store.updateStatus(orderId, status)` for the `review_required`, `underpayment`, and `wrong_asset` inputs rather than always writing `review_required`. The `expired` variant still maps to `review_required` in the store, since the matcher never produces an `'expired'` payment status — that transition is owned by the sweep / GET endpoint expiry path. Webhook selection (which event type fires per input) is unchanged.
+- `packages/server/src/__tests__/session-manager.test.ts`: the existing `transitions status to review_required` test is replaced with per-input assertions: `transitions status to wrong_asset for wrong_asset input`, `transitions status to underpayment for underpayment input`, `transitions status to review_required for review_required input`, and `stores review_required for expired input (not expired status)`.
+- `packages/server/src/__tests__/checkout-router.test.ts`: added two GET endpoint tests proving the status endpoint returns `underpayment` and `wrong_asset` verbatim rather than collapsing both to `review_required`.
 
-**Why:** `SessionManager` kept `orderIdCounter = 1n` in-process. With `SqliteSessionStore` as the backing store a process restart restarted the counter at 1 while the database still held the previous rows. `INSERT OR REPLACE` meant the collision was silent — the old session was erased and the new one inherited its `orderId`, which is also the `MEMO_ID`, so a payment for a pre-restart session could be matched against the fresh one that reused its id.
+**Why:** The matcher reports `underpayment` and `wrong_asset` as distinct outcomes, the `PaymentStatus` union declares both values, and the README's status list documents them to polling clients, but `markReviewRequired()` wrote `review_required` for every review-class result. A merchant polling `GET /api/checkout/:orderId` could not distinguish an underpayment from a wrong-asset payment without subscribing to webhooks, and two documented statuses never appeared on the wire. The widget already had `case 'underpayment':` / `case 'wrong_asset':` branches for these statuses — this fix makes the server emit them.
 
 **Tests:** `npm run lint`, `npm run typecheck`, `npm test` pass.
 
-closes #124
+closes #125
 
 ### 2026-12-19 — ci/widget-build-sri-verification
 
