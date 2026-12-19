@@ -12,19 +12,18 @@ checklist.
 
 ## [Unreleased]
 
-### 2026-12-21 — fix/webhook-handler-isolation-126
+### 2026-12-21 — fix/review-status-passthrough-125
 
 **Changes:**
-- `packages/server/src/session-manager.ts`: `fireWebhook()` now wraps each handler invocation in `try/catch`. A throwing handler logs the event type and handler index to `console.error` and execution continues with the remaining handlers, so a single misbehaving handler can no longer prevent later handlers from running or propagate a rejection through `markPaid`/`markOverpaid`/`markReviewRequired`.
-- `packages/core/src/horizon-listener.ts`: the `onmessage` stream handler wraps `await onPayment(event)` in `try/catch`. A rejection is forwarded to the `onError` callback when one is registered, and falls back to `console.error` when none is provided. This prevents an unhandled promise rejection from escaping into Node's global unhandled-rejection handler (which terminates the process by default).
-- `packages/server/src/__tests__/session-manager.test.ts`: added two tests: `a rejecting first handler does not stop later handlers from receiving the event` (handlers 1 and 2 still run after handler 0 throws, and `markPaid` resolves); `status write completes even when a webhook handler throws` (the status is persisted before the webhook loop runs).
-- `packages/core/src/__tests__/horizon-listener-integration.test.ts`: added two listener tests: `a rejecting onPayment callback is forwarded to onError; subsequent records are still delivered` (first rejection routed to `onError`, second record delivered normally); `a rejecting onPayment with no onError falls back to console.error and does not throw` (no unhandled rejection when no error callback is provided).
+- `packages/server/src/session-manager.ts`: `markReviewRequired()` now calls `store.updateStatus(orderId, status)` for the `review_required`, `underpayment`, and `wrong_asset` inputs rather than always writing `review_required`. The `expired` variant still maps to `review_required` in the store, since the matcher never produces an `'expired'` payment status — that transition is owned by the sweep / GET endpoint expiry path. Webhook selection (which event type fires per input) is unchanged.
+- `packages/server/src/__tests__/session-manager.test.ts`: the existing `transitions status to review_required` test is replaced with per-input assertions: `transitions status to wrong_asset for wrong_asset input`, `transitions status to underpayment for underpayment input`, `transitions status to review_required for review_required input`, and `stores review_required for expired input (not expired status)`.
+- `packages/server/src/__tests__/checkout-router.test.ts`: added two GET endpoint tests proving the status endpoint returns `underpayment` and `wrong_asset` verbatim rather than collapsing both to `review_required`.
 
-**Why:** A single throwing in-process webhook handler blocked all handlers registered after it and propagated the rejection up through `markPaid`/`markOverpaid`. The listener's `onmessage` passed the rejection out of the `await onPayment(event)` call with no catch, turning any merchant callback error into an unhandled promise rejection that could terminate the server process under Node's default policy.
+**Why:** The matcher reports `underpayment` and `wrong_asset` as distinct outcomes, the `PaymentStatus` union declares both values, and the README's status list documents them to polling clients, but `markReviewRequired()` wrote `review_required` for every review-class result. A merchant polling `GET /api/checkout/:orderId` could not distinguish an underpayment from a wrong-asset payment without subscribing to webhooks, and two documented statuses never appeared on the wire. The widget already had `case 'underpayment':` / `case 'wrong_asset':` branches for these statuses — this fix makes the server emit them.
 
 **Tests:** `npm run lint`, `npm run typecheck`, `npm test` pass.
 
-closes #126
+closes #125
 
 ### 2026-12-19 — ci/widget-build-sri-verification
 
