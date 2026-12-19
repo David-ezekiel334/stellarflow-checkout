@@ -88,6 +88,7 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Overpayment within tolerance accepted as exact match | ARCHITECTURE.md § Overpayment design | `PaymentProcessor.process` | `accepts overpayment within tolerance as an exact match` | VERIFIED |
 | Non-custodial: server never holds funds, no signing authority | ARCHITECTURE.md § Non-custodial invariant | `checkout-router.ts`, `escrow-router.ts` | `HAPPY PATH: valid signed deposit → 200, status deposited, submitSignedTx called once` | VERIFIED |
 | Horizon cursor persisted; payments during downtime not missed | ARCHITECTURE.md § Cursor persistence | `FileCursorStore` `packages/core/src/horizon-listener.ts` | `records the txHash in the store after a match` | VERIFIED |
+| Stream reconnect resumes from the stored cursor, never rewinding to opts.cursor ('now') | ARCHITECTURE.md § Cursor persistence | `packages/core/src/horizon-listener.ts` `onerror` reconnect | `onerror handler resumes from stored cursor on reconnect, not opts.cursor` | VERIFIED |
 | `release`/`refund` write status before token transfer (checks-effects) | ARCHITECTURE.md § Soroban escrow data flow | `contracts/escrow/src/lib.rs` | `test_release_status_written_before_transfer` | VERIFIED |
 | Auth: only recorded merchant can call `release` | ARCHITECTURE.md § Auth model table | `contracts/escrow/src/lib.rs` | `test_release_requires_merchant_auth_structural` | VERIFIED |
 | Auth: refund by payer only after timeout | ARCHITECTURE.md § Auth model table | `contracts/escrow/src/lib.rs` | `test_payer_refund_before_timeout_fails` | VERIFIED |
@@ -183,6 +184,7 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Demo server `SESSION_STORE=sqlite` wires SQLite session and idempotency stores | packages/demo/.env.example; `packages/demo/src/server.ts` | `packages/demo/src/server.ts` | Demo wiring configured via env; not under Jest. Variable documented in .env.example | REWORDED |
 | Demo server `PRICE_SOURCE=reflector` wires ReflectorPriceSource; missing REFLECTOR_CONTRACT_ID fails fast | packages/demo/.env.example; `packages/demo/src/server.ts` | `packages/demo/src/server.ts` | Demo wiring configured via env; not under Jest. Variable documented in .env.example | REWORDED |
 | Demo server HTTP webhook delivery enabled when WEBHOOK_URL and WEBHOOK_SECRET both set | packages/demo/.env.example; `packages/demo/src/server.ts` | `packages/demo/src/server.ts` | Demo wiring configured via env; not under Jest. Variables documented in .env.example | REWORDED |
+| Demo server exits at startup when a set ESCROW_CONTRACT_ID fails StrKey.isValidContract, and warns when a configured SOROBAN_RPC_URL is non-HTTPS (non-localhost) | packages/demo/.env.example; README.md § Soroban escrow checkout | `packages/demo/src/server.ts` startup guards | Demo startup guards observed by running the server; demo app is not under Jest. Variables documented in .env.example | REWORDED |
 
 ---
 

@@ -12,35 +12,34 @@ checklist.
 
 ## [Unreleased]
 
-### 2026-12-19 — test/widget-inbrowser-pay-coverage
+### 2026-12-19 — chore/demo-escrow-startup-validation
 
 **Changes:**
-- `packages/widget/src/__tests__/widget.test.js`: new
-  `handleInBrowserPay()` suite with five tests — successful build/sign/submit
-  then pending status; user-cancelled signing re-enables the Pay button and
-  never reaches the submit endpoint; a 400 from the submit endpoint renders the
-  review_required status and dispatches `stellarflow:error`; a missing wallet
-  connection makes the method a no-op (no fetch, no signing); a 404 from the
-  build-tx endpoint renders the error status and dispatches
-  `stellarflow:error` without asking the kit to sign. Each test boots the
-  widget through a fully successful `open()` (mocked `/api/network` and
-  `POST /api/checkout`), then flips individual fetch calls and the kit mock
-  for the branch under test; the wallet connection is driven through the kit
-  mock's registered STATE_UPDATED handler, mirroring production wiring.
-- `packages/widget/src/__tests__/__mocks__/stellar-wallets-kit.js`: gained a
-  `createButton` stub (`renderPaymentUI` inserts the kit's Web Component into
-  the modal) and a `DISCONNECT` entry in `KitEventType`, which the widget
-  subscribes to. No widget source changes were needed.
-- `scripts/check_claims.sh`: Jest-title lookup now also scans `*.test.js` /
-  `*.spec.js` widget suites, so VERIFIED rows can name widget tests.
-- `docs/claims-audit.md`: VERIFIED rows naming the five new tests.
+- `packages/demo/src/server.ts`: startup guard for the Soroban escrow
+  configuration. When `ESCROW_CONTRACT_ID` is set (non-empty) but
+  `StrKey.isValidContract` rejects it — the `.env.example` placeholder, a
+  truncated ID, or a G-prefixed account address — the server logs a clear error
+  naming the offending value and exits with code 1. Unset remains valid and
+  keeps the existing 503 escrow behaviour. When `ESCROW_CONTRACT_ID` is set
+  and an explicitly configured `SOROBAN_RPC_URL` neither starts with `https://`
+  nor is an `http://localhost` / `http://127.0.0.1` dev endpoint, the server
+  logs a startup warning that signed escrow transactions would travel over an
+  unencrypted transport; an unset URL still falls back to the HTTPS network
+  default. The warning precedes the escrow router's existing fail-fast guard,
+  which still rejects such a URL when the router is constructed — that guard
+  and the router itself are unchanged.
+- `packages/demo/.env.example`: the escrow section now documents both guards
+  and keeps `ESCROW_CONTRACT_ID=CXXXXXXXX…` as an explicit placeholder format
+  that the startup check rejects.
+- `docs/claims-audit.md`: REWORDED row for the demo escrow startup validation
+  (demo app is not under Jest).
 
-**Why:** the suite's header comment listed init discovery, button rendering,
-`stellarflow:error` on API failure, and missing `data-api-url` as its entire
-scope, while `handleInBrowserPay()` — POST /tx, kit signing, POST /submit,
-plus cancel and error branches — had zero coverage despite being the widget's
-most complex path. No bug surfaced while testing it, so `widget.js` itself is
-untouched on this branch.
+**Why:** the demo validated `MERCHANT_ADDRESS` at startup and exited clearly
+when it was missing or still the placeholder, but `ESCROW_CONTRACT_ID` had no
+equivalent check — a developer who kept the placeholder was sent hunting an
+opaque Soroban RPC error at request time instead of a startup message. No
+`--check-config` CLI flag, escrow-router change, or classic checkout startup
+validation is touched.
 
 ### 2026-12-18 — feat/checkout-session-token
 
