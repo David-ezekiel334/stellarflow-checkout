@@ -467,18 +467,15 @@ export class HorizonPaymentListener {
             this.merchantAddress,
           );
           if (event) {
-            await Promise.resolve(onPayment(event));
-          } else {
-            // Warn once per unknown type so silent drops are observable.
-            const rawType = (record as { type?: string }).type;
-            if (
-              rawType &&
-              !PAYMENT_TYPES.has(rawType) &&
-              rawType !== CLAIMABLE_BALANCE_TYPE &&
-              !this.warnedTypes.has(rawType)
-            ) {
-              this.warnedTypes.add(rawType);
-              console.warn(`[horizon-listener] ignoring operation type "${rawType}"`);
+            try {
+              await Promise.resolve(onPayment(event));
+            } catch (err) {
+              const error = err instanceof Error ? err : new Error(String(err));
+              if (onError) {
+                onError(error);
+              } else {
+                console.error('[horizon-listener] payment callback threw:', error);
+              }
             }
           }
         },

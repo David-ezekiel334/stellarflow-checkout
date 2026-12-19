@@ -28,6 +28,13 @@ import { randomBytes } from 'crypto';
 // ─── Store interface ──────────────────────────────────────────────────────────
 
 export interface SessionStore {
+  /**
+   * Return the next available order ID, advancing whatever internal counter
+   * the store maintains. For persistent stores (e.g. SQLite) the counter must
+   * be seeded from the highest already-stored ID on construction so that a
+   * process restart never re-issues an ID that is already in the database.
+   */
+  nextOrderId(): Promise<bigint>;
   create(session: CheckoutSession): Promise<void>;
   get(orderId: bigint): Promise<CheckoutSession | null>;
   updateStatus(orderId: bigint, status: PaymentStatus): Promise<void>;
@@ -36,6 +43,11 @@ export interface SessionStore {
 
 export class InMemorySessionStore implements SessionStore {
   private readonly sessions = new Map<bigint, CheckoutSession>();
+  private orderIdCounter = 1n;
+
+  async nextOrderId(): Promise<bigint> {
+    return this.orderIdCounter++;
+  }
 
   async create(session: CheckoutSession): Promise<void> {
     this.sessions.set(session.orderId, { ...session });
@@ -86,7 +98,6 @@ export interface CreateSessionInput {
 export class SessionManager {
   private readonly store: SessionStore;
   private readonly webhookHandlers: WebhookHandler[] = [];
-  private orderIdCounter = 1n;
 
   constructor(store: SessionStore) {
     this.store = store;
@@ -103,7 +114,7 @@ export class SessionManager {
    * Create a new checkout session. Assigns a unique numeric orderId.
    */
   async createSession(input: CreateSessionInput): Promise<CheckoutSession> {
-    const orderId = this.nextOrderId();
+    const orderId = await this.store.nextOrderId();
     const session: CheckoutSession = {
       orderId,
       label: input.label ?? `Order #${orderId}`,
@@ -182,6 +193,13 @@ export class SessionManager {
 
   /**
    * Mark a session for manual review and fire the appropriate webhook.
+   *
+   * The status parameter is stored verbatim for the three review-class outcomes
+   * (review_required, underpayment, wrong_asset) so polling clients can
+   * distinguish them without subscribing to webhooks. The 'expired' variant is
+   * mapped to 'review_required' in the store because the matcher returns
+   * review_required with an expiry reason — 'expired' as a status is managed
+   * by the sweep / GET endpoint expiry transition, not by payment events.
    */
   async markReviewRequired(
     orderId: bigint,
@@ -189,7 +207,7 @@ export class SessionManager {
     reason: string,
     status: 'review_required' | 'underpayment' | 'wrong_asset' | 'expired',
   ): Promise<void> {
-    await this.store.updateStatus(orderId, 'review_required');
+    await this.store.updateStatus(orderId, status === 'expired' ? 'review_required' : status);
     const session = await this.store.get(orderId);
     if (session) {
       if (status === 'underpayment') {
@@ -211,12 +229,15 @@ export class SessionManager {
   }
 
   private async fireWebhook(event: WebhookEvent): Promise<void> {
-    for (const handler of this.webhookHandlers) {
-      await Promise.resolve(handler(event));
+    for (let i = 0; i < this.webhookHandlers.length; i++) {
+      try {
+        await Promise.resolve(this.webhookHandlers[i](event));
+      } catch (err) {
+        console.error(
+          `[session-manager] webhook handler ${i} threw for event type "${event.type}":`,
+          err,
+        );
+      }
     }
-  }
-
-  private nextOrderId(): bigint {
-    return this.orderIdCounter++;
   }
 }

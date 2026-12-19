@@ -12,77 +12,18 @@ checklist.
 
 ## [Unreleased]
 
-### 2026-12-19 — fix/claimable-balance-listener-127
+### 2026-12-21 — fix/review-status-passthrough-125
 
 **Changes:**
-- `packages/core/src/horizon-listener.ts`: extended `parseHorizonRecord` with a new
-  fifth parameter `merchantAddress` and a `parseClaimableBalanceRecord` helper. A
-  `create_claimable_balance` Horizon operation record is now promoted to a
-  `PaymentEvent` when the claimant list contains the merchant address; records whose
-  claimants exclude the merchant are silently dropped (the merchant cannot claim those
-  funds). The resulting event has `to` set to the merchant address and `from` set to
-  the record's `sponsor` field. The asset is parsed from either the combined
-  `"<code>:<issuer>"` string field or the three separate `asset_type`/`asset_code`/
-  `asset_issuer` fields, whichever the SDK provides. Claiming balances on behalf of the
-  merchant is explicitly out of scope (non-custodial invariant).
-- `packages/core/src/horizon-listener.ts`: `HorizonPaymentListener` now passes
-  `this.merchantAddress` as the fifth argument to `parseHorizonRecord` in its `onmessage`
-  handler, so claimable-balance records received through the SSE stream are matched
-  against the right account without any extra wiring at call sites.
-- `packages/core/src/horizon-listener.ts`: `HorizonPaymentListener` gains a private
-  `warnedTypes: Set<string>` field. When `parseHorizonRecord` returns null for a record
-  whose type is neither a standard payment type nor `create_claimable_balance`, the
-  listener emits `console.warn('[horizon-listener] ignoring operation type "…"')` once
-  per distinct type per instance lifetime. The warning is not repeated for the same type
-  so log volume stays manageable during prolonged downtime.
-- `packages/core/src/horizon-listener.ts`: the `parseMemo` logic was extracted into a
-  standalone `parseMemo()` helper, shared by both the payment-record path and the new
-  claimable-balance path; behaviour is unchanged.
-- `packages/core/src/horizon-listener.ts`: the file header comment documents the
-  claimable-balance acceptance rule (claimant-list membership required, non-custodial
-  invariant preserved) and the one-warning-per-type policy for unknown operation types.
-- `packages/core/src/__tests__/horizon-listener.test.ts`: unit tests for
-  `parseHorizonRecord` with `create_claimable_balance` records covering native asset,
-  `credit_alphanum4` asset via combined string field, `credit_alphanum4` via separate
-  fields, merchant-is-claimant, merchant-not-claimant, multi-claimant list including /
-  excluding the merchant, missing `sponsor`, missing `transaction_hash`, and no
-  `merchantAddress` argument.
-- `packages/core/src/__tests__/horizon-listener-integration.test.ts`: listener-level
-  tests proving `onPayment` fires for a merchant-claimable native and USDC record,
-  does not fire when the merchant is absent from the claimant list (single claimant or
-  multi-claimant list), and does not fire for a third-party-only claimant list. Unknown-
-  type warning tests assert the warn is emitted exactly once per distinct unknown type,
-  that two different unknown types each get their own single warn, and that
-  `create_claimable_balance` records (handled type) never trigger the warn even when
-  the merchant is not a claimant.
-- `docs/claims-audit.md`: added VERIFIED rows for the claimable-balance acceptance
-  claim, the merchant-not-a-claimant no-event claim, and the one-warn-per-type claim.
-- `README.md`: added a "Claimable-balance deliveries" bullet under the "How it works"
-  key design decisions describing the claimant-list rule and the non-custodial stance.
+- `packages/server/src/session-manager.ts`: `markReviewRequired()` now calls `store.updateStatus(orderId, status)` for the `review_required`, `underpayment`, and `wrong_asset` inputs rather than always writing `review_required`. The `expired` variant still maps to `review_required` in the store, since the matcher never produces an `'expired'` payment status — that transition is owned by the sweep / GET endpoint expiry path. Webhook selection (which event type fires per input) is unchanged.
+- `packages/server/src/__tests__/session-manager.test.ts`: the existing `transitions status to review_required` test is replaced with per-input assertions: `transitions status to wrong_asset for wrong_asset input`, `transitions status to underpayment for underpayment input`, `transitions status to review_required for review_required input`, and `stores review_required for expired input (not expired status)`.
+- `packages/server/src/__tests__/checkout-router.test.ts`: added two GET endpoint tests proving the status endpoint returns `underpayment` and `wrong_asset` verbatim rather than collapsing both to `review_required`.
 
-**Why:** Wallets that need to deliver an asset to an account without a trustline create
-a `create_claimable_balance` operation rather than a direct payment. Horizon emits this
-as a separate operation type, which the existing listener discarded without an event,
-log line, or counter. The session stayed pending until the quote expired even though
-claimable funds existed for the merchant, and nothing in the server output indicated
-why confirmation never arrived. Unrecognised record types in general produced no
-observable signal.
+**Why:** The matcher reports `underpayment` and `wrong_asset` as distinct outcomes, the `PaymentStatus` union declares both values, and the README's status list documents them to polling clients, but `markReviewRequired()` wrote `review_required` for every review-class result. A merchant polling `GET /api/checkout/:orderId` could not distinguish an underpayment from a wrong-asset payment without subscribing to webhooks, and two documented statuses never appeared on the wire. The widget already had `case 'underpayment':` / `case 'wrong_asset':` branches for these statuses — this fix makes the server emit them.
 
-**Tests:**
-- `packages/core` Jest suite — all existing tests pass unmodified; new tests added
-  (see above). `npm test` passes.
-- `npm run lint` — exit 0.
-- `npm run typecheck` — exit 0.
-- `bash scripts/check_claims.sh` — all rows OK.
+**Tests:** `npm run lint`, `npm run typecheck`, `npm test` pass.
 
-**Limits:** The listener records that claimable funds exist and fires the payment event;
-it does not submit a `claim_claimable_balance` transaction. Claiming requires signing
-authority (the merchant's private key), which the server deliberately never holds.
-`account_merge` payouts and `claim_claimable_balance` handling remain out of scope.
-
-Closes #127
-
----
+closes #125
 
 ### 2026-12-19 — ci/widget-build-sri-verification
 
