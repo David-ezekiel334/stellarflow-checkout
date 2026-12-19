@@ -97,6 +97,110 @@ describe('StellarFlow.init()', () => {
     // Containers don't share DOM
     expect(c1.contains(c2)).toBe(false);
   });
+
+  // ── Init-time validation of data-fiat-amount and data-asset ──────────────
+
+  /**
+   * Create a [data-stellarflow] container with explicit attribute presence:
+   * any key mapped to `undefined` is left off the element entirely (jsdom
+   * would otherwise stringify null into the attribute value).
+   */
+  function makeRawContainer({ fiatAmount, asset } = {}) {
+    const el = document.createElement('div');
+    el.setAttribute('data-stellarflow', '');
+    el.setAttribute('data-api-url', 'https://store.example.com');
+    el.setAttribute('data-label', 'Validated Order');
+    if (fiatAmount !== undefined) el.setAttribute('data-fiat-amount', fiatAmount);
+    if (asset !== undefined) el.setAttribute('data-asset', asset);
+    document.body.appendChild(el);
+    return el;
+  }
+
+  function silenceConsoleError() {
+    return jest.spyOn(console, 'error').mockImplementation(() => {});
+  }
+
+  it('invalid data-fiat-amount values render the disabled placeholder, not a checkout button', () => {
+    const spy = silenceConsoleError();
+    try {
+      for (const fiatAmount of ['0', 'abc', '9,99', undefined]) {
+        document.body.innerHTML = '';
+        const el = makeRawContainer({ fiatAmount });
+
+        init();
+
+        const btn = el.querySelector('button');
+        expect(btn).not.toBeNull();
+        expect(btn.disabled).toBe(true);
+        expect(btn.getAttribute('aria-disabled')).toBe('true');
+        expect(btn.title).toContain('data-fiat-amount');
+        // The placeholder carries no checkout wiring: clicking it must not
+        // bootstrap a session or open the modal.
+        btn.click();
+        expect(document.querySelector('.sf-modal-backdrop')).toBeNull();
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('data-asset "xlm" and "BTC" render the placeholder; "XLM" and "USDC" render the normal Pay button', () => {
+    const spy = silenceConsoleError();
+    try {
+      for (const asset of ['xlm', 'BTC']) {
+        document.body.innerHTML = '';
+        const el = makeRawContainer({ fiatAmount: '5', asset });
+
+        init();
+
+        const btn = el.querySelector('button');
+        expect(btn.disabled).toBe(true);
+        expect(btn.getAttribute('aria-disabled')).toBe('true');
+        expect(btn.title).toContain('data-asset');
+        expect(btn.title).toContain(asset);
+      }
+
+      for (const asset of ['XLM', 'USDC', undefined]) {
+        document.body.innerHTML = '';
+        const el = makeRawContainer({ fiatAmount: '19.99', asset });
+
+        init();
+
+        const btn = el.querySelector('button');
+        expect(btn.disabled).toBe(false);
+        expect(btn.getAttribute('aria-disabled')).toBeNull();
+        expect(btn.title).toBe('');
+        expect(btn.textContent).toMatch(/pay/i);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('logs one console.error naming the offending attribute, its value, and the container index/selector context', () => {
+    const spy = silenceConsoleError();
+    try {
+      const badAmount = makeRawContainer({ fiatAmount: '9,99' });
+      const badAsset = makeRawContainer({ fiatAmount: '5', asset: 'BTC' });
+
+      init();
+
+      expect(spy).toHaveBeenCalledTimes(2);
+      const messages = spy.mock.calls.map((args) => args.join(' '));
+      expect(messages.some((m) =>
+        m.includes('data-fiat-amount') && m.includes('9,99') &&
+        m.includes('container 0') && m.includes('[data-stellarflow]'))).toBe(true);
+      expect(messages.some((m) =>
+        m.includes('data-asset') && m.includes('BTC') &&
+        m.includes('container 1') && m.includes('[data-stellarflow]'))).toBe(true);
+
+      // Placeholder buttons were still rendered for both containers.
+      expect(badAmount.querySelector('button').disabled).toBe(true);
+      expect(badAsset.querySelector('button').disabled).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 // ─── StellarFlowWidget ────────────────────────────────────────────────────────
@@ -494,5 +598,187 @@ describe('Modal keyboard accessibility', () => {
     expect(document.querySelector('.sf-modal-backdrop')).toBeNull();
     // Trigger button must be re-enabled
     expect(widget.button.disabled).toBe(false);
+  });
+});
+
+// ─── apiFetch error-body resilience ─────────────────────────────────────────
+
+describe('apiFetch error handling (rendered through open())', () => {
+  let activeWidget;
+
+  afterEach(() => {
+    if (activeWidget) activeWidget.closeModal();
+    activeWidget = null;
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+  });
+
+  it('apiFetch surfaces HTTP 502 for non-JSON error bodies, never parser internals', async () => {
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+    });
+    widget.render();
+    activeWidget = widget;
+
+    // A proxy 502 page: res.json() itself blows up with a parser error.
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 502,
+      statusText: 'Bad Gateway',
+      json: async () => { throw new Error('Unexpected token < in JSON at position 0'); },
+    });
+
+    const errorEvents = [];
+    el.addEventListener('stellarflow:error', (e) => errorEvents.push(e.detail));
+
+    await widget.open();
+
+    expect(errorEvents).toHaveLength(1);
+    // The event carries the HTTP status text, not the parser internals.
+    expect(errorEvents[0].message).toMatch(/^HTTP 502/);
+    expect(errorEvents[0].message).not.toContain('Unexpected token');
+    // The modal shows the same human-friendly status text.
+    const modal = document.querySelector('.sf-modal');
+    expect(modal.textContent).toContain('HTTP 502');
+    expect(modal.textContent).not.toContain('Unexpected token');
+  });
+});
+
+// ─── startPolling failure budget ─────────────────────────────────────────────
+
+describe('startPolling failure budget', () => {
+  let activeWidget;
+
+  afterEach(() => {
+    if (activeWidget) activeWidget.closeModal();
+    activeWidget = null;
+    jest.useRealTimers();
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+  });
+
+  /** Boots a widget through a successful open() so polling is live. */
+  async function openPollingCheckout(orderId) {
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+    });
+    widget.render();
+    activeWidget = widget;
+    const session = makeSession(orderId);
+
+    global.fetch = jest.fn((url, opts = {}) => {
+      const method = (opts.method || 'GET').toUpperCase();
+      if (method === 'GET' && url.endsWith('/api/network')) {
+        return Promise.resolve(jsonResponse(NETWORK_INFO));
+      }
+      if (method === 'POST' && url.endsWith('/api/checkout')) {
+        return Promise.resolve(jsonResponse(session));
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${method} ${url}`));
+    });
+
+    await widget.open();
+    return { widget, session };
+  }
+
+  /** Make every subsequent status poll fail with a network-level error. */
+  function failAllStatusPolls() {
+    global.fetch = jest.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+  }
+
+  /** Make the next status polls succeed with a pending status payload. */
+  function succeedStatusPolls() {
+    global.fetch = jest.fn().mockResolvedValue(jsonResponse({ status: 'pending' }));
+  }
+
+  async function flushMicrotasks() {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  }
+
+  async function tickPollInterval() {
+    jest.advanceTimersByTime(3000);
+    await flushMicrotasks();
+  }
+
+  it('four consecutive failed polls keep polling and leave the spinner state intact', async () => {
+    jest.useFakeTimers();
+    const orderId = 'order-poll-1';
+    const { widget, session } = await openPollingCheckout(orderId);
+
+    const errorEvents = [];
+    widget.container.addEventListener('stellarflow:error', (e) => errorEvents.push(e.detail));
+
+    failAllStatusPolls();
+    for (let i = 0; i < 4; i++) await tickPollInterval();
+
+    // Budget not exhausted: polling continues and the UI is untouched.
+    expect(widget.pollInterval).not.toBeNull();
+    expect(errorEvents).toHaveLength(0);
+    const statusEl = document.getElementById(`sf-status-${session.orderId}`);
+    expect(statusEl.className).toContain('pending');
+    expect(statusEl.textContent).toContain('Waiting for payment');
+  });
+
+  it('the fifth consecutive failed poll stops polling, renders the error status, and dispatches exactly one error event', async () => {
+    jest.useFakeTimers();
+    const orderId = 'order-poll-2';
+    const { widget, session } = await openPollingCheckout(orderId);
+
+    const errorEvents = [];
+    widget.container.addEventListener('stellarflow:error', (e) => errorEvents.push(e.detail));
+
+    failAllStatusPolls();
+    for (let i = 0; i < 5; i++) await tickPollInterval();
+
+    expect(widget.pollInterval).toBeNull();
+    expect(errorEvents).toHaveLength(1);
+    expect(errorEvents[0].message).toContain('Connection lost');
+    const statusEl = document.getElementById(`sf-status-${session.orderId}`);
+    expect(statusEl.className).toContain('review_required');
+    expect(statusEl.textContent).toContain('Connection lost');
+
+    // Further ticks dispatch nothing more: polling has been torn down.
+    await tickPollInterval();
+    await tickPollInterval();
+    expect(errorEvents).toHaveLength(1);
+  });
+
+  it('a successful poll between failures resets the consecutive-failure counter', async () => {
+    jest.useFakeTimers();
+    const orderId = 'order-poll-3';
+    const { widget, session } = await openPollingCheckout(orderId);
+
+    const errorEvents = [];
+    widget.container.addEventListener('stellarflow:error', (e) => errorEvents.push(e.detail));
+
+    // Two failures, then a success (budget resets), then four more failures —
+    // still below the five-consecutive-failure terminal threshold.
+    failAllStatusPolls();
+    await tickPollInterval();
+    await tickPollInterval();
+
+    succeedStatusPolls();
+    await tickPollInterval();
+
+    failAllStatusPolls();
+    for (let i = 0; i < 4; i++) await tickPollInterval();
+
+    expect(widget.pollInterval).not.toBeNull();
+    expect(errorEvents).toHaveLength(0);
+    const statusEl = document.getElementById(`sf-status-${session.orderId}`);
+    expect(statusEl.className).toContain('pending');
+
+    // Only a fifth consecutive failure after the reset becomes terminal.
+    await tickPollInterval();
+    expect(widget.pollInterval).toBeNull();
+    expect(errorEvents).toHaveLength(1);
   });
 });

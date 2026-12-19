@@ -12,6 +12,55 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-19 — fix/widget-init-validation
+
+**Changes:**
+- `packages/widget/src/widget.js`: `init()` now validates every
+  `[data-stellarflow]` container's configuration before rendering. After the
+  existing `data-api-url` guard, `data-fiat-amount` must parse (via `Number`)
+  to a finite value greater than 0, and `data-asset`, when present, must be
+  exactly `XLM` or `USDC` (case-sensitive, matching the checkout server's
+  accepted asset codes). A container failing either check gets no wired Pay
+  button; instead the widget injects a disabled placeholder button styled by
+  the existing `.sf-btn:disabled` rules, carrying `aria-disabled="true"` and a
+  `title` naming the offending attribute and value. One `console.error` per
+  failing container names the container's index, the selector in use, the
+  attribute, and its value. Valid containers render exactly as before.
+- `packages/widget/src/__tests__/widget.test.js`: three new init tests cover
+  the rejected fiat-amount values (`"0"`, `"abc"`, `"9,99"`, missing), the
+  asset whitelist (`xlm`/`BTC` rejected, `XLM`/`USDC`/omitted accepted), and
+  the error-log content (attribute name, offending value, container index and
+  selector context), including that the placeholder button does not open the
+  checkout modal when clicked. Four widget tests that `docs/claims-audit.md`
+  already referenced but that were missing from the suite (the `apiFetch`
+  non-JSON error-body test and the three `startPolling` failure-budget tests)
+  are restored as well, so `bash scripts/check_claims.sh` passes again — it
+  was failing on `main` because those VERIFIED rows named tests that no longer
+  existed after earlier merges.
+- `docs/claims-audit.md`: three VERIFIED rows naming the new widget tests.
+
+**Why:** `init()` previously skipped only containers without `data-api-url` and
+accepted every other attribute as-is — `data-fiat-amount` defaulted to `'0'` and
+`data-asset` to `'XLM'` with no whitelist check, and the amount was only parsed
+when `open()` ran. A merchant who typoed `data-fiat-amount="9,99"` or
+`data-asset="xlm"` got a widget button that rendered fine and failed only after a
+customer clicked it, surfacing as a server-side 400 inside the modal. The defect
+is now caught at embed time, in the merchant's console, before any customer
+sees the button.
+
+**Tests:**
+- `cd packages/widget && npx jest` — 22 passed, 22 total (3 new init-validation
+  tests plus the 4 restored apiFetch/polling-budget tests; all pre-existing
+  init/render/pay/modal tests unchanged and passing).
+- `npm run lint` — clean.
+- `npm run typecheck` — clean.
+- `npm test` — full monorepo suite green.
+- `bash scripts/check_claims.sh` — all rows checked, all OK.
+
+**Limits:** the tests prove the placeholder renders and is inert in jsdom; they
+do not exercise a real merchant page, the checkout server's own asset validation
+(that contract is unchanged and out of scope), or api-url reachability.
+
 ### 2026-12-19 — chore/demo-escrow-startup-validation
 
 **Changes:**
