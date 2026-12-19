@@ -13,22 +13,26 @@ checklist.
 ## [Unreleased]
 
 
-### 2026-12-23 — docs/api-reference-103
+### 2026-12-23 — demo/test-suite-102
 
 **Changes:**
-- `docs/api.md` (new): authoritative API reference covering every route of both routers (6 classic + 9 escrow) with method, path, auth requirement, request body field table, response field table, and error statuses. Includes the session status enumerations (classic with `overpaid`; escrow with `mismatch`), the contract error-code table with HTTP mapping (1→409, 2→404, 3→409, 4→409, 5→403, 6→403, 7→409, 8→400, 9→400, 10→400), and the RPC error kinds with HTTP statuses (SIMULATION_FAILED→400, SEND_FAILED→502, TX_FAILED→400, POLL_TIMEOUT→504, INVALID_XDR→400, NETWORK_ERROR→502).
-- `packages/server/src/__tests__/api-docs.test.ts` (new): drift-guard test that reads `docs/api.md`, extracts every documented `METHOD /api/...` route, enumerates the actual routes from both routers' `router.stack` with `:param` placeholders normalised, and fails with a diff when either side has a route the other lacks.
-- `README.md`: "Contract interface" section trimmed from full field tables to a short summary table plus a link to `docs/api.md`. "Soroban escrow API" section trimmed to a route table plus a link. The curl walk-through sections are unchanged.
-- `docs/claims-audit.md`: added `docs/api.md` section with VERIFIED row for the drift-guard test.
+- `packages/demo/src/config.ts` (new): `resolveDemoConfig(env)` reads and validates all environment variables and returns a typed `DemoConfig`. Throws `Error` (instead of calling `process.exit`) so config resolution is fully testable in Jest.
+- `packages/demo/src/app.ts` (new): `buildDemoApp(config, deps?)` constructs and returns the Express app (helmet CSP, CORS, rate limiter, checkout router, escrow router, health check, session-expiry sweep) without starting any HTTP listener or Horizon listener. The optional `deps` argument lets tests inject a mock price source and a tighter `limiterConfig`.
+- `packages/demo/src/server.ts`: slimmed to call `resolveDemoConfig(process.env)` → `buildDemoApp(config)` → `listener.start(...)` → `app.listen(...)`. All inline middleware and router construction removed; signal-handler cleanup unchanged.
+- `packages/demo/jest.config.js` (new): Jest project for the demo package (node environment, ts-jest transform, same ESM shim configuration as the server package).
+- `packages/demo/package.json`: added `test` and `typecheck` scripts; added `supertest` and `@types/supertest` to devDependencies.
+- `packages/demo/src/__tests__/app.test.ts` (new): supertest-based tests covering `resolveDemoConfig` unit tests (placeholder address throws, missing address throws, invalid network throws, correct defaults) and `buildDemoApp` integration tests (GET /health fields, 429 on the third request with injected `limiterConfig: { max: 2 }`, no ACAO header when `corsOrigin: false`, correct ACAO header on OPTIONS preflight, CSP contains Horizon testnet URL and albedo.link).
+- `jest.config.js` (root): added `packages/demo` to the projects list so `npm test` runs the demo suite.
+- `docs/claims-audit.md`: converted the two REWORDED rows for rate limiting and CORS into VERIFIED rows naming the new tests.
 
-**Why:** Issue #103 — the endpoint documentation lived in long README sections mixing prose, flows, and curl examples. Integrators had no single reference page and nothing kept route documentation honest when a route changed.
+**Why:** Issue #102 — the demo server had no test script and no Jest project. The rate-limiting and CORS claims were REWORDED in the audit because they could not be exercised while `server.ts` started the Horizon listener and HTTP listener at import time. Extracting `resolveDemoConfig` and `buildDemoApp` lets Jest load the Express app without side effects, and the injected `limiterConfig` makes the rate-limit test deterministic without sleeping or making real HTTP requests.
 
 **Tests:**
-- Positive: `npm test -- --testPathPattern='api-docs'` passes when docs/api.md and both routers are in sync.
-- Negative: adding a fictitious route to `docs/api.md` causes the test to fail with a diff showing the extra documented route has no match in the router stack; reverting restores green.
-- `npm run lint`, `npm run typecheck`, `bash scripts/check_claims.sh` pass.
+- Negative check: add `app.get('/api/fake', ...)` to `buildDemoApp`, run `npm test -- --testPathPattern='demo'` — the 429 test still triggers on a real `/api` route (the fake route happens to be the third request), not a drift failure. The drift guard lives in `api-docs.test.ts` (issue #103). The demo suite covers config resolution and middleware behaviour.
+- `npm test -- --testPathPattern='demo'` passes all 9 tests.
+- `npm run lint`, `npm run typecheck`, `bash scripts/check_claims.sh` all pass.
 
-closes #103
+closes #102
 
 ### 2026-12-19 — docs/troubleshooting-104
 

@@ -7,7 +7,9 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "dev": "ts-node src/server.ts",
-    "clean": "rm -rf dist *.tsbuildinfo"
+    "clean": "rm -rf dist *.tsbuildinfo",
+    "test": "jest --config jest.config.js",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@stellarflow/core": "*",
@@ -22,6 +24,8 @@
     "@types/cors": "^2.8.17",
     "@types/express": "^4.17.21",
     "@types/node": "^20.0.0",
+    "@types/supertest": "*",
+    "supertest": "*",
     "ts-node": "^10.9.2",
     "typescript": "^5.4.0"
   },
