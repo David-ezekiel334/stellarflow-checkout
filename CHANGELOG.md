@@ -12,6 +12,18 @@ checklist.
 
 ## [Unreleased]
 
+### 2025-07-14 — feat/webhook-retry-93
+
+**Changes:**
+- `packages/server/src/http-webhook-handler.ts`: added bounded retry with backoff. Up to 3 delivery attempts per event (initial + 2 retries) with delays of 1 s then 5 s. Network errors and 5xx responses are retried; a non-429 4xx is a permanent rejection. Only the final failure is logged; `SessionManager` is never disrupted.
+- `packages/server/src/http-webhook-handler.ts`: added `X-StellarFlow-Delivery-Id` header (hex of 16 random bytes, fixed per event, identical across retries) so merchant endpoints can deduplicate retried deliveries. The `retryDelaysMs` option overrides delays; `[]` disables retrying.
+- `packages/server/src/__tests__/http-webhook-handler.test.ts`: added tests with injected `fetchImpl` and `jest.useFakeTimers()`: success on second attempt after one 503; exhaustion after three failures (exactly three calls); 400 → one call; delivery-id identical across retries and distinct between events; thrown fetch error retries like 5xx.
+- `SECURITY.md`: replaced the "fire-and-forget with no retry" known-limitation bullet with the bounded retry description including the delivery-id header; added a deduplication note to the merchant verification key-points list.
+- `docs/claims-audit.md`: added VERIFIED rows for the new retry and delivery-id tests.
+
+**Why:** Issue #93 — merchants whose endpoint restarts lose payment confirmations with no recovery path. The bounded retry with a fixed delivery-id lets endpoints restart and still receive the confirmation, while the deduplication id prevents double-processing on retry.
+
+closes #93
 
 ### 2026-12-23 — demo/test-suite-102
 

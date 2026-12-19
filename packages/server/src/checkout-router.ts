@@ -160,11 +160,12 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
       }
 
       // NOTE: status may change as a side effect of this GET call.
-      // If a wallet-path submission never confirmed on-chain and the quote
-      // window has since closed, we transition submitting → expired here so
-      // the client gets a definitive terminal state rather than 'submitting'
-      // indefinitely.
-      if (session.status === 'submitting' && Date.now() > session.expiresAt) {
+      // Transition both pending and submitting sessions to expired once their
+      // quote window has closed, so clients get a definitive terminal state.
+      if (
+        (session.status === 'pending' || session.status === 'submitting') &&
+        Date.now() > session.expiresAt
+      ) {
         await sessionManager.updateStatus(orderIdBig, 'expired');
         session = { ...session, status: 'expired' };
       }

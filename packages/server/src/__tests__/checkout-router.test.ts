@@ -427,6 +427,29 @@ describe('GET /api/checkout/:orderId', () => {
 
     expect(res.body.status).toBe('expired');
   });
+
+  it('GET /:orderId transitions pending→expired after expiresAt', async () => {
+    const { store, app } = buildApp();
+
+    // Create a session that is in pending state with an expired quote
+    const pendingSession = {
+      orderId: 43n,
+      label: 'Expired Pending',
+      asset: { code: 'XLM' as const },
+      amount: '10.0000000',
+      destination: MERCHANT,
+      expiresAt: Date.now() - 1000, // already past
+      status: 'pending' as const,
+      network: NETWORK,
+    };
+    await store.create(pendingSession);
+
+    const res = await request(app)
+      .get('/api/checkout/43')
+      .expect(200);
+
+    expect(res.body.status).toBe('expired');
+  });
 });
 
 // ─── POST /api/checkout/:orderId/tx ──────────────────────────────────────────
