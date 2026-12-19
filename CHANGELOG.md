@@ -12,6 +12,20 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-21 — fix/webhook-handler-isolation-126
+
+**Changes:**
+- `packages/server/src/session-manager.ts`: `fireWebhook()` now wraps each handler invocation in `try/catch`. A throwing handler logs the event type and handler index to `console.error` and execution continues with the remaining handlers, so a single misbehaving handler can no longer prevent later handlers from running or propagate a rejection through `markPaid`/`markOverpaid`/`markReviewRequired`.
+- `packages/core/src/horizon-listener.ts`: the `onmessage` stream handler wraps `await onPayment(event)` in `try/catch`. A rejection is forwarded to the `onError` callback when one is registered, and falls back to `console.error` when none is provided. This prevents an unhandled promise rejection from escaping into Node's global unhandled-rejection handler (which terminates the process by default).
+- `packages/server/src/__tests__/session-manager.test.ts`: added two tests: `a rejecting first handler does not stop later handlers from receiving the event` (handlers 1 and 2 still run after handler 0 throws, and `markPaid` resolves); `status write completes even when a webhook handler throws` (the status is persisted before the webhook loop runs).
+- `packages/core/src/__tests__/horizon-listener-integration.test.ts`: added two listener tests: `a rejecting onPayment callback is forwarded to onError; subsequent records are still delivered` (first rejection routed to `onError`, second record delivered normally); `a rejecting onPayment with no onError falls back to console.error and does not throw` (no unhandled rejection when no error callback is provided).
+
+**Why:** A single throwing in-process webhook handler blocked all handlers registered after it and propagated the rejection up through `markPaid`/`markOverpaid`. The listener's `onmessage` passed the rejection out of the `await onPayment(event)` call with no catch, turning any merchant callback error into an unhandled promise rejection that could terminate the server process under Node's default policy.
+
+**Tests:** `npm run lint`, `npm run typecheck`, `npm test` pass.
+
+closes #126
+
 ### 2026-12-19 — ci/widget-build-sri-verification
 
 **Changes:**

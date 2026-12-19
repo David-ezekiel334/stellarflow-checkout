@@ -16,6 +16,8 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 
 | Claim | Source § section | Implementing function/file | Test name | Status |
 |-------|-----------------|---------------------------|-----------|--------|
+| A rejecting webhook handler does not stop later handlers from receiving the same event; markPaid resolves | README.md § Server-side integration | `SessionManager.fireWebhook` | `a rejecting first handler does not stop later handlers from receiving the event` | VERIFIED |
+| A rejecting payment callback is surfaced through the listener's error callback; later records are still processed | ARCHITECTURE.md § Cursor persistence | `HorizonPaymentListener` onmessage | `a rejecting onPayment callback is forwarded to onError; subsequent records are still delivered` | VERIFIED |
 | Funds flow directly from customer wallet to merchant — server holds no key (classic) | README.md § Security model | `checkout-router.ts` `validateSignedTx` | `returns 400 when XDR destination does not match session` | VERIFIED |
 | Payer signs the deposit; server never holds a private key (escrow) | README.md § Escrow trust model | `escrow-router.ts` `POST /api/escrow/:id/submit` | `HAPPY PATH: valid signed deposit → 200, status deposited, submitSignedTx called once` | VERIFIED |
 | XDR validate arg[1] merchant == session.merchantAddress (deposit) | README.md § Escrow trust model check 9 | `escrow-router.ts` `validateDepositArgs` | `400 + not submitted when arg[1] merchant is wrong` | VERIFIED |

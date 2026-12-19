@@ -379,6 +379,51 @@ describe('HorizonPaymentListener — onmessage handler', () => {
     expect(received).toHaveLength(1);
     expect(serverFactory.current.stopFn).toHaveBeenCalled();
   });
+
+  it('a rejecting onPayment callback is forwarded to onError; subsequent records are still delivered', async () => {
+    const listener = new HorizonPaymentListener(MERCHANT, { network: 'testnet' });
+    const errors: Error[] = [];
+    const received: PaymentEvent[] = [];
+
+    // First call throws; second call succeeds
+    let callCount = 0;
+    await listener.start(
+      async (evt) => {
+        callCount++;
+        if (callCount === 1) throw new Error('payment callback failed');
+        received.push(evt);
+      },
+      (err) => { errors.push(err); },
+    );
+
+    const { onmessage } = serverFactory.current.getLastStreamOpts();
+    await onmessage!(makeRecord({ transaction_hash: 'hash1', paging_token: 'pt1' }));
+    await onmessage!(makeRecord({ transaction_hash: 'hash2', paging_token: 'pt2' }));
+
+    // The first callback rejection must be surfaced through onError
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toBe('payment callback failed');
+    // The second record must still be delivered
+    expect(received).toHaveLength(1);
+    expect(received[0].txHash).toBe('hash2');
+  });
+
+  it('a rejecting onPayment with no onError falls back to console.error and does not throw', async () => {
+    const listener = new HorizonPaymentListener(MERCHANT, { network: 'testnet' });
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => { /* suppress */ });
+
+    await listener.start(async () => { throw new Error('no-error-handler failure'); });
+
+    const { onmessage } = serverFactory.current.getLastStreamOpts();
+    // Must not throw even with no onError callback
+    await expect(onmessage!(makeRecord())).resolves.toBeUndefined();
+
+    expect(consoleSpy).toHaveBeenCalledWith(
+      expect.stringContaining('[horizon-listener]'),
+      expect.any(Error),
+    );
+    consoleSpy.mockRestore();
+  });
 });
 
 // ─── Error handler tests ───────────────────────────────────────────────────────
