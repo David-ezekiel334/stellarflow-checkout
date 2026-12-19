@@ -182,6 +182,13 @@ export class SessionManager {
 
   /**
    * Mark a session for manual review and fire the appropriate webhook.
+   *
+   * The status parameter is stored verbatim for the three review-class outcomes
+   * (review_required, underpayment, wrong_asset) so polling clients can
+   * distinguish them without subscribing to webhooks. The 'expired' variant is
+   * mapped to 'review_required' in the store because the matcher returns
+   * review_required with an expiry reason — 'expired' as a status is managed
+   * by the sweep / GET endpoint expiry transition, not by payment events.
    */
   async markReviewRequired(
     orderId: bigint,
@@ -189,7 +196,7 @@ export class SessionManager {
     reason: string,
     status: 'review_required' | 'underpayment' | 'wrong_asset' | 'expired',
   ): Promise<void> {
-    await this.store.updateStatus(orderId, 'review_required');
+    await this.store.updateStatus(orderId, status === 'expired' ? 'review_required' : status);
     const session = await this.store.get(orderId);
     if (session) {
       if (status === 'underpayment') {

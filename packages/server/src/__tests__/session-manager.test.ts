@@ -245,10 +245,34 @@ describe('SessionManager.markPaid', () => {
 // ─── SessionManager.markReviewRequired ───────────────────────────────────────
 
 describe('SessionManager.markReviewRequired', () => {
-  it('transitions status to review_required', async () => {
+  it('transitions status to wrong_asset for wrong_asset input', async () => {
     const { manager } = makeManager();
     const s = await createSession(manager);
     await manager.markReviewRequired(s.orderId, 'txhash', 'wrong asset', 'wrong_asset');
+    const updated = await manager.getSession(s.orderId);
+    expect(updated!.status).toBe('wrong_asset');
+  });
+
+  it('transitions status to underpayment for underpayment input', async () => {
+    const { manager } = makeManager();
+    const s = await createSession(manager);
+    await manager.markReviewRequired(s.orderId, 'txhash', 'sent 50, expected 100', 'underpayment');
+    const updated = await manager.getSession(s.orderId);
+    expect(updated!.status).toBe('underpayment');
+  });
+
+  it('transitions status to review_required for review_required input', async () => {
+    const { manager } = makeManager();
+    const s = await createSession(manager);
+    await manager.markReviewRequired(s.orderId, 'txhash', 'manual review needed', 'review_required');
+    const updated = await manager.getSession(s.orderId);
+    expect(updated!.status).toBe('review_required');
+  });
+
+  it('stores review_required for expired input (not expired status)', async () => {
+    const { manager } = makeManager();
+    const s = await createSession(manager);
+    await manager.markReviewRequired(s.orderId, 'txhash', 'quote expired', 'expired');
     const updated = await manager.getSession(s.orderId);
     expect(updated!.status).toBe('review_required');
   });
