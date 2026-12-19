@@ -856,3 +856,34 @@ describe('GET /api/network', () => {
     expect(res.body.horizonUrl).toContain('horizon-testnet');
   });
 });
+
+// ─── Error envelope shape tests ───────────────────────────────────────────────
+
+describe('Error envelope shape', () => {
+  it('classic 400: missing fiatAmount returns { error } envelope with no extra keys', async () => {
+    const { app } = buildApp();
+    const res = await request(app)
+      .post('/api/checkout')
+      .send({ assetCode: 'XLM' })
+      .expect(400);
+    expect(res.body).toHaveProperty('error');
+    expect(typeof res.body.error).toBe('string');
+    // code and detail should be absent (not present on input-validation errors)
+    expect(res.body).not.toHaveProperty('code');
+    expect(res.body).not.toHaveProperty('detail');
+    // No extra top-level keys beyond error
+    expect(Object.keys(res.body).sort()).toEqual(['error']);
+  });
+
+  it('classic 404: unknown orderId returns { error } envelope', async () => {
+    const { app } = buildApp();
+    const res = await request(app)
+      .get('/api/checkout/999999')
+      .expect(404);
+    expect(res.body).toHaveProperty('error');
+    expect(typeof res.body.error).toBe('string');
+    expect(res.body).not.toHaveProperty('code');
+    expect(res.body).not.toHaveProperty('detail');
+    expect(Object.keys(res.body).sort()).toEqual(['error']);
+  });
+});

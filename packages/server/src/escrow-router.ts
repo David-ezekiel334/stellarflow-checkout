@@ -96,6 +96,31 @@ import {
 } from './escrow-session';
 import { timingSafeEqualStrings } from './auth';
 
+// ─── Shared error helper ───────────────────────────────────────────────────────
+
+/**
+ * Send a uniform API error envelope.
+ *
+ * Shape: { error: string, code?: string, detail?: object }
+ *
+ * `code` carries a machine-readable category (contract error name, RPC error
+ * kind, or any other discriminant). `detail` carries structured extras
+ * previously returned as top-level keys (e.g. { txHash, status }).
+ * HTTP status codes are unchanged.
+ */
+function sendApiError(
+  res: Response,
+  status: number,
+  message: string,
+  code?: string,
+  detail?: Record<string, unknown>,
+): void {
+  const body: { error: string; code?: string; detail?: Record<string, unknown> } = { error: message };
+  if (code !== undefined) body.code = code;
+  if (detail !== undefined) body.detail = detail;
+  res.status(status).json(body);
+}
+
 // ─── In-memory session store ──────────────────────────────────────────────────
 
 /**
@@ -219,9 +244,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
 
   function notConfigured(res: Response): boolean {
     if (!isConfigured || !escrowClient) {
-      res.status(503).json({
-        error: 'Escrow checkout is not configured. Set ESCROW_CONTRACT_ID and SOROBAN_RPC_URL.',
-      });
+      sendApiError(res, 503, 'Escrow checkout is not configured. Set ESCROW_CONTRACT_ID and SOROBAN_RPC_URL.');
       return true;
     }
     return false;
@@ -231,29 +254,22 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
     const isProd = process.env['NODE_ENV'] === 'production';
 
     if (!releaseApiKey) {
-      // In production with no key configured, fail closed — do not allow every
-      // request through. The startup warning in createEscrowRouterFromEnv alerts
-      // the operator; here we reject the request cleanly.
       if (isProd) {
-        res.status(503).json({
-          error:
-            'Release/refund endpoints require RELEASE_API_KEY in production. ' +
-            'Set the RELEASE_API_KEY environment variable.',
-        });
+        sendApiError(
+          res,
+          503,
+          'Release/refund endpoints require RELEASE_API_KEY in production. Set the RELEASE_API_KEY environment variable.',
+        );
         return true;
       }
-      // Non-production with no key: open (dev/test convenience).
       return false;
     }
 
     const auth = req.headers['authorization'];
     const provided = auth?.startsWith('Bearer ') ? auth.slice(7) : '';
 
-    // Timing-safe comparison via the shared auth helper — the same guard the
-    // classic checkout session token uses. Length mismatches are rejected
-    // before the constant-time compare without leaking length or prefix.
     if (!timingSafeEqualStrings(releaseApiKey, provided)) {
-      res.status(401).json({ error: 'Unauthorized' });
+      sendApiError(res, 401, 'Unauthorized');
       return true;
     }
     return false;
@@ -268,10 +284,12 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         // deposit input-validation errors (escrow contract hardening):
         8: 400, 9: 400, 10: 400,
       };
-      res.status(statusMap[err.code] ?? 400).json({
-        error: `Contract error: ${err.codeName} (code ${err.code})`,
-        code: err.codeName,
-      });
+      sendApiError(
+        res,
+        statusMap[err.code] ?? 400,
+        `Contract error: ${err.codeName} (code ${err.code})`,
+        err.codeName,
+      );
       return;
     }
     if (err instanceof EscrowRpcError) {
@@ -279,14 +297,16 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         SIMULATION_FAILED: 400, SEND_FAILED: 502, TX_FAILED: 400,
         POLL_TIMEOUT: 504, INVALID_XDR: 400, NETWORK_ERROR: 502,
       };
-      res.status(kindMap[err.kind] ?? 502).json({
-        error: `RPC error [${err.kind}]: ${err.detail ?? err.message}`,
-        kind: err.kind,
-      });
+      sendApiError(
+        res,
+        kindMap[err.kind] ?? 502,
+        `RPC error [${err.kind}]: ${err.detail ?? err.message}`,
+        err.kind,
+      );
       return;
     }
     console.error(`[escrow] ${context} unexpected error:`, err);
-    res.status(500).json({ error: 'Internal server error' });
+    sendApiError(res, 500, 'Internal server error');
   }
 
   // ─── POST /api/escrow ─────────────────────────────────────────────────────
@@ -298,35 +318,33 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         req.body as Record<string, unknown>;
 
       if (typeof payerAddress !== 'string' || !StrKey.isValidEd25519PublicKey(payerAddress)) {
-        res.status(400).json({ error: 'payerAddress must be a valid Stellar public key (G...)' });
+        sendApiError(res, 400, 'payerAddress must be a valid Stellar public key (G...)');
         return;
       }
       if (typeof merchantAddress !== 'string' || !StrKey.isValidEd25519PublicKey(merchantAddress)) {
-        res.status(400).json({ error: 'merchantAddress must be a valid Stellar public key (G...)' });
+        sendApiError(res, 400, 'merchantAddress must be a valid Stellar public key (G...)');
         return;
       }
       // Reject self-escrow: payer and merchant must be different addresses.
       // The contract also rejects this with SameParty (code 9); validate early
       // so the session is never created and no XDR is built.
       if (payerAddress === merchantAddress) {
-        res.status(400).json({ error: 'payerAddress and merchantAddress must not be the same address' });
+        sendApiError(res, 400, 'payerAddress and merchantAddress must not be the same address');
         return;
       }
       if (typeof tokenContractId !== 'string' || !StrKey.isValidContract(tokenContractId)) {
-        res.status(400).json({ error: 'tokenContractId must be a valid Stellar contract address (C...)' });
+        sendApiError(res, 400, 'tokenContractId must be a valid Stellar contract address (C...)');
         return;
       }
       if (typeof amount !== 'string' || !/^\d+$/.test(amount) || BigInt(amount) <= 0n) {
-        res.status(400).json({ error: 'amount must be a positive integer string (token smallest unit)' });
+        sendApiError(res, 400, 'amount must be a positive integer string (token smallest unit)');
         return;
       }
       let effectiveTimeout = defaultTimeoutLedgers;
       if (timeoutLedgers !== undefined) {
         if (typeof timeoutLedgers !== 'number' || !Number.isInteger(timeoutLedgers) ||
           timeoutLedgers < MIN_TIMEOUT_LEDGERS || timeoutLedgers > MAX_TIMEOUT_LEDGERS) {
-          res.status(400).json({
-            error: `timeoutLedgers must be an integer between ${MIN_TIMEOUT_LEDGERS} and ${MAX_TIMEOUT_LEDGERS}`,
-          });
+          sendApiError(res, 400, `timeoutLedgers must be an integer between ${MIN_TIMEOUT_LEDGERS} and ${MAX_TIMEOUT_LEDGERS}`);
           return;
         }
         effectiveTimeout = timeoutLedgers as number;
@@ -380,23 +398,23 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       const { signedDepositXdr } = req.body as Record<string, unknown>;
 
       if (typeof signedDepositXdr !== 'string' || !signedDepositXdr) {
-        res.status(400).json({ error: 'signedDepositXdr is required' });
+        sendApiError(res, 400, 'signedDepositXdr is required');
         return;
       }
 
       const session = store.get(orderId ?? '');
       if (!session) {
-        res.status(404).json({ error: 'Escrow session not found' });
+        sendApiError(res, 404, 'Escrow session not found');
         return;
       }
       if (session.status !== 'pending') {
-        res.status(409).json({ error: `Session is ${session.status}, not pending` });
+        sendApiError(res, 409, `Session is ${session.status}, not pending`);
         return;
       }
 
       // In-flight guard: prevent concurrent duplicate submits
       if (inFlight.has(orderId)) {
-        res.status(409).json({ error: 'Deposit submission already in progress for this session' });
+        sendApiError(res, 409, 'Deposit submission already in progress for this session');
         return;
       }
 
@@ -405,19 +423,19 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       try {
         const parsed = TransactionBuilder.fromXDR(signedDepositXdr, networkPassphrase);
         if (!('operations' in parsed)) {
-          res.status(400).json({ error: 'FeeBump transactions are not accepted' });
+          sendApiError(res, 400, 'FeeBump transactions are not accepted');
           return;
         }
         tx = parsed as import('@stellar/stellar-sdk').Transaction;
       } catch {
-        res.status(400).json({ error: 'Invalid transaction XDR' });
+        sendApiError(res, 400, 'Invalid transaction XDR');
         return;
       }
 
       // Validate the deposit arguments
       const depositValidationError = validateDepositArgs(tx, session, networkPassphrase);
       if (depositValidationError) {
-        res.status(400).json({ error: depositValidationError });
+        sendApiError(res, 400, depositValidationError);
         return;
       }
 
@@ -441,11 +459,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       const mismatch = verifyOnChainRecord(record, session);
       if (mismatch) {
         store.update(orderId, { status: 'mismatch' });
-        res.status(400).json({
-          error: `On-chain record does not match session: ${mismatch}`,
-          txHash,
-          status: 'mismatch',
-        });
+        sendApiError(res, 400, `On-chain record does not match session: ${mismatch}`, undefined, { txHash, status: 'mismatch' });
         return;
       }
 
@@ -471,25 +485,21 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       const { merchantAddress } = req.body as Record<string, unknown>;
 
       if (typeof merchantAddress !== 'string' || !StrKey.isValidEd25519PublicKey(merchantAddress)) {
-        res.status(400).json({ error: 'merchantAddress must be a valid Stellar public key (G...)' });
+        sendApiError(res, 400, 'merchantAddress must be a valid Stellar public key (G...)');
         return;
       }
 
       const session = store.get(orderId ?? '');
       if (!session) {
-        res.status(404).json({ error: 'Escrow session not found' });
+        sendApiError(res, 404, 'Escrow session not found');
         return;
       }
       if (session.status !== 'deposited') {
-        res.status(409).json({
-          error: `Session is ${session.status}, not deposited. Release is only valid after a confirmed deposit.`,
-        });
+        sendApiError(res, 409, `Session is ${session.status}, not deposited. Release is only valid after a confirmed deposit.`);
         return;
       }
       if (merchantAddress !== session.merchantAddress) {
-        res.status(403).json({
-          error: `merchantAddress ${merchantAddress} does not match session merchant ${session.merchantAddress}`,
-        });
+        sendApiError(res, 403, `merchantAddress ${merchantAddress} does not match session merchant ${session.merchantAddress}`);
         return;
       }
 
@@ -499,7 +509,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         session,
       );
       if (!releaseAmount.ok) {
-        res.status(400).json({ error: releaseAmount.error });
+        sendApiError(res, 400, releaseAmount.error);
         return;
       }
 
@@ -528,17 +538,17 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       const { signedReleaseXdr } = req.body as Record<string, unknown>;
 
       if (typeof signedReleaseXdr !== 'string' || !signedReleaseXdr) {
-        res.status(400).json({ error: 'signedReleaseXdr is required' });
+        sendApiError(res, 400, 'signedReleaseXdr is required');
         return;
       }
 
       const session = store.get(orderId ?? '');
       if (!session) {
-        res.status(404).json({ error: 'Escrow session not found' });
+        sendApiError(res, 404, 'Escrow session not found');
         return;
       }
       if (session.status !== 'deposited') {
-        res.status(409).json({ error: `Session is ${session.status}, not deposited` });
+        sendApiError(res, 409, `Session is ${session.status}, not deposited`);
         return;
       }
 
@@ -549,12 +559,12 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         session,
       );
       if (!releaseAmount.ok) {
-        res.status(400).json({ error: releaseAmount.error });
+        sendApiError(res, 400, releaseAmount.error);
         return;
       }
 
       if (inFlight.has(orderId + ':release')) {
-        res.status(409).json({ error: 'Release submission already in progress' });
+        sendApiError(res, 409, 'Release submission already in progress');
         return;
       }
 
@@ -563,18 +573,18 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       try {
         const parsed = TransactionBuilder.fromXDR(signedReleaseXdr, networkPassphrase);
         if (!('operations' in parsed)) {
-          res.status(400).json({ error: 'FeeBump transactions are not accepted' });
+          sendApiError(res, 400, 'FeeBump transactions are not accepted');
           return;
         }
         tx = parsed as import('@stellar/stellar-sdk').Transaction;
       } catch {
-        res.status(400).json({ error: 'Invalid transaction XDR' });
+        sendApiError(res, 400, 'Invalid transaction XDR');
         return;
       }
 
       const releaseValidationError = validateReleaseArgs(tx, session, BigInt(releaseAmount.amount), networkPassphrase);
       if (releaseValidationError) {
-        res.status(400).json({ error: releaseValidationError });
+        sendApiError(res, 400, releaseValidationError);
         return;
       }
 
@@ -607,10 +617,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
       if (releaseRecord.status !== 'Released') {
-        res.status(400).json({
-          error: `On-chain status is ${releaseRecord.status}, expected Released`,
-          txHash,
-        });
+        sendApiError(res, 400, `On-chain status is ${releaseRecord.status}, expected Released`, undefined, { txHash });
         return;
       }
 
@@ -631,21 +638,21 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       const { callerAddress } = req.body as Record<string, unknown>;
 
       if (typeof callerAddress !== 'string' || !StrKey.isValidEd25519PublicKey(callerAddress)) {
-        res.status(400).json({ error: 'callerAddress must be a valid Stellar public key (G...)' });
+        sendApiError(res, 400, 'callerAddress must be a valid Stellar public key (G...)');
         return;
       }
 
       const session = store.get(orderId ?? '');
       if (!session) {
-        res.status(404).json({ error: 'Escrow session not found' });
+        sendApiError(res, 404, 'Escrow session not found');
         return;
       }
       if (session.status !== 'deposited') {
-        res.status(409).json({ error: `Session is ${session.status}, not deposited` });
+        sendApiError(res, 409, `Session is ${session.status}, not deposited`);
         return;
       }
       if (callerAddress !== session.payerAddress && callerAddress !== session.merchantAddress) {
-        res.status(403).json({ error: 'callerAddress must be either the payer or merchant for this session' });
+        sendApiError(res, 403, 'callerAddress must be either the payer or merchant for this session');
         return;
       }
 
@@ -655,7 +662,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         session,
       );
       if (!refundAmount.ok) {
-        res.status(400).json({ error: refundAmount.error });
+        sendApiError(res, 400, refundAmount.error);
         return;
       }
 
@@ -683,25 +690,25 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       const { signedRefundXdr, callerAddress } = req.body as Record<string, unknown>;
 
       if (typeof signedRefundXdr !== 'string' || !signedRefundXdr) {
-        res.status(400).json({ error: 'signedRefundXdr is required' });
+        sendApiError(res, 400, 'signedRefundXdr is required');
         return;
       }
       if (typeof callerAddress !== 'string' || !StrKey.isValidEd25519PublicKey(callerAddress)) {
-        res.status(400).json({ error: 'callerAddress must be a valid Stellar public key (G...)' });
+        sendApiError(res, 400, 'callerAddress must be a valid Stellar public key (G...)');
         return;
       }
 
       const session = store.get(orderId ?? '');
       if (!session) {
-        res.status(404).json({ error: 'Escrow session not found' });
+        sendApiError(res, 404, 'Escrow session not found');
         return;
       }
       if (session.status !== 'deposited') {
-        res.status(409).json({ error: `Session is ${session.status}, not deposited` });
+        sendApiError(res, 409, `Session is ${session.status}, not deposited`);
         return;
       }
       if (callerAddress !== session.payerAddress && callerAddress !== session.merchantAddress) {
-        res.status(403).json({ error: 'callerAddress must be either the payer or merchant' });
+        sendApiError(res, 403, 'callerAddress must be either the payer or merchant');
         return;
       }
 
@@ -712,12 +719,12 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         session,
       );
       if (!refundAmount.ok) {
-        res.status(400).json({ error: refundAmount.error });
+        sendApiError(res, 400, refundAmount.error);
         return;
       }
 
       if (inFlight.has(orderId + ':refund')) {
-        res.status(409).json({ error: 'Refund submission already in progress' });
+        sendApiError(res, 409, 'Refund submission already in progress');
         return;
       }
 
@@ -725,18 +732,18 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       try {
         const parsed = TransactionBuilder.fromXDR(signedRefundXdr, networkPassphrase);
         if (!('operations' in parsed)) {
-          res.status(400).json({ error: 'FeeBump transactions are not accepted' });
+          sendApiError(res, 400, 'FeeBump transactions are not accepted');
           return;
         }
         tx = parsed as import('@stellar/stellar-sdk').Transaction;
       } catch {
-        res.status(400).json({ error: 'Invalid transaction XDR' });
+        sendApiError(res, 400, 'Invalid transaction XDR');
         return;
       }
 
       const refundValidationError = validateRefundArgs(tx, session, callerAddress, BigInt(refundAmount.amount), networkPassphrase);
       if (refundValidationError) {
-        res.status(400).json({ error: refundValidationError });
+        sendApiError(res, 400, refundValidationError);
         return;
       }
 
@@ -769,10 +776,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
       if (refundRecord.status !== 'Refunded') {
-        res.status(400).json({
-          error: `On-chain status is ${refundRecord.status}, expected Refunded`,
-          txHash,
-        });
+        sendApiError(res, 400, `On-chain status is ${refundRecord.status}, expected Refunded`, undefined, { txHash });
         return;
       }
 
@@ -793,21 +797,21 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       const { callerAddress } = req.body as Record<string, unknown>;
 
       if (typeof callerAddress !== 'string' || !StrKey.isValidEd25519PublicKey(callerAddress)) {
-        res.status(400).json({ error: 'callerAddress must be a valid Stellar public key (G...)' });
+        sendApiError(res, 400, 'callerAddress must be a valid Stellar public key (G...)');
         return;
       }
 
       const session = store.get(orderId ?? '');
       if (!session) {
-        res.status(404).json({ error: 'Escrow session not found' });
+        sendApiError(res, 404, 'Escrow session not found');
         return;
       }
       if (session.status !== 'deposited') {
-        res.status(409).json({ error: `Session is ${session.status}, not deposited` });
+        sendApiError(res, 409, `Session is ${session.status}, not deposited`);
         return;
       }
       if (callerAddress !== session.payerAddress && callerAddress !== session.merchantAddress) {
-        res.status(403).json({ error: 'callerAddress must be either the payer or merchant for this session' });
+        sendApiError(res, 403, 'callerAddress must be either the payer or merchant for this session');
         return;
       }
 
@@ -829,30 +833,30 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       const { signedExtendXdr, callerAddress } = req.body as Record<string, unknown>;
 
       if (typeof signedExtendXdr !== 'string' || !signedExtendXdr) {
-        res.status(400).json({ error: 'signedExtendXdr is required' });
+        sendApiError(res, 400, 'signedExtendXdr is required');
         return;
       }
       if (typeof callerAddress !== 'string' || !StrKey.isValidEd25519PublicKey(callerAddress)) {
-        res.status(400).json({ error: 'callerAddress must be a valid Stellar public key (G...)' });
+        sendApiError(res, 400, 'callerAddress must be a valid Stellar public key (G...)');
         return;
       }
 
       const session = store.get(orderId ?? '');
       if (!session) {
-        res.status(404).json({ error: 'Escrow session not found' });
+        sendApiError(res, 404, 'Escrow session not found');
         return;
       }
       if (session.status !== 'deposited') {
-        res.status(409).json({ error: `Session is ${session.status}, not deposited` });
+        sendApiError(res, 409, `Session is ${session.status}, not deposited`);
         return;
       }
       if (callerAddress !== session.payerAddress && callerAddress !== session.merchantAddress) {
-        res.status(403).json({ error: 'callerAddress must be either the payer or merchant' });
+        sendApiError(res, 403, 'callerAddress must be either the payer or merchant');
         return;
       }
 
       if (inFlight.has(orderId + ':extend')) {
-        res.status(409).json({ error: 'Extend submission already in progress' });
+        sendApiError(res, 409, 'Extend submission already in progress');
         return;
       }
 
@@ -860,18 +864,18 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       try {
         const parsed = TransactionBuilder.fromXDR(signedExtendXdr, networkPassphrase);
         if (!('operations' in parsed)) {
-          res.status(400).json({ error: 'FeeBump transactions are not accepted' });
+          sendApiError(res, 400, 'FeeBump transactions are not accepted');
           return;
         }
         tx = parsed as import('@stellar/stellar-sdk').Transaction;
       } catch {
-        res.status(400).json({ error: 'Invalid transaction XDR' });
+        sendApiError(res, 400, 'Invalid transaction XDR');
         return;
       }
 
       const extendValidationError = validateExtendArgs(tx, session, callerAddress);
       if (extendValidationError) {
-        res.status(400).json({ error: extendValidationError });
+        sendApiError(res, 400, extendValidationError);
         return;
       }
 
@@ -891,10 +895,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       // change the escrow status, so the session stays 'deposited'.
       const extendRecord = await escrowClient!.getEscrow(session.orderId);
       if (extendRecord.status !== 'Held') {
-        res.status(400).json({
-          error: `On-chain status is ${extendRecord.status}, expected Held after TTL extension`,
-          txHash,
-        });
+        sendApiError(res, 400, `On-chain status is ${extendRecord.status}, expected Held after TTL extension`, undefined, { txHash });
         return;
       }
 

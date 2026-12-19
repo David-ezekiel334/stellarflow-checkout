@@ -763,7 +763,7 @@ describe('POST /api/escrow/:orderId/submit', () => {
       .send({ signedDepositXdr: signedXdr });
 
     expect(res.status).toBe(400);
-    expect(res.body.status).toBe('mismatch');
+    expect(res.body.detail.status).toBe('mismatch');
     expect(res.body.error).toMatch(/amount/i);
 
     // Session is terminal 'mismatch'
@@ -2005,7 +2005,7 @@ describe('Error mapping', () => {
       payerAddress: PAYER, merchantAddress: MERCHANT, tokenContractId: TOKEN_ID, amount: AMOUNT,
     });
     expect(res.status).toBe(400);
-    expect(res.body.kind).toBe('SIMULATION_FAILED');
+    expect(res.body.code).toBe('SIMULATION_FAILED');
   });
 
   it('EscrowRpcError(NETWORK_ERROR) → 502', async () => {
@@ -2149,5 +2149,80 @@ describe('createEscrowRouterFromEnv — ESCROW_DEFAULT_TIMEOUT_LEDGERS', () => {
     const parsed = Number('6307200');
     const isValid = Number.isInteger(parsed) && parsed >= 1 && parsed <= 6_307_200;
     expect(isValid).toBe(true);
+  });
+});
+
+// ─── Error envelope shape tests ───────────────────────────────────────────────
+
+describe('Error envelope shape', () => {
+  it('escrow contract-error 400: EscrowClientError carries code in the envelope', async () => {
+    const rpc = createMockRpc({
+      buildUnsignedContractTx: jest.fn().mockRejectedValue(
+        new EscrowClientError('deposit', ESCROW_ERROR_CODES.AlreadyExists)
+      ),
+    });
+    const { app } = makeApp({}, rpc);
+    const res = await request(app).post('/api/escrow').send({
+      payerAddress: PAYER, merchantAddress: MERCHANT, tokenContractId: TOKEN_ID, amount: AMOUNT,
+    });
+    expect(res.status).toBe(409);
+    // Unified envelope: error + code (contract error name), no extra top-level keys
+    expect(res.body).toHaveProperty('error');
+    expect(typeof res.body.error).toBe('string');
+    expect(res.body.code).toBe('AlreadyExists');
+    expect(res.body).not.toHaveProperty('detail');
+    expect(Object.keys(res.body).sort()).toEqual(['code', 'error']);
+  });
+
+  it('escrow RPC-error 502: EscrowRpcError carries code in the envelope (not "kind")', async () => {
+    const rpc = createMockRpc({
+      buildUnsignedContractTx: jest.fn().mockRejectedValue(
+        new EscrowRpcError('NETWORK_ERROR', 'connection refused')
+      ),
+    });
+    const { app } = makeApp({}, rpc);
+    const res = await request(app).post('/api/escrow').send({
+      payerAddress: PAYER, merchantAddress: MERCHANT, tokenContractId: TOKEN_ID, amount: AMOUNT,
+    });
+    expect(res.status).toBe(502);
+    expect(res.body).toHaveProperty('error');
+    expect(res.body.code).toBe('NETWORK_ERROR');
+    // The old ad-hoc "kind" key must be absent
+    expect(res.body).not.toHaveProperty('kind');
+    expect(res.body).not.toHaveProperty('detail');
+    expect(Object.keys(res.body).sort()).toEqual(['code', 'error']);
+  });
+
+  it('mismatch 400: on-chain mismatch carries txHash and status in detail', async () => {
+    // Drive a session to pending, then mock getEscrow to return a mismatched record.
+    const rpc = createMockRpc({
+      submitSignedTx: jest.fn().mockResolvedValue({ txHash: TX_HASH }),
+      simulateContract: jest.fn().mockResolvedValue({
+        // Mismatched amount: session expects AMOUNT, on-chain says double
+        result: makeHeldRecord({ amount: BigInt(AMOUNT) * 2n, remaining: BigInt(AMOUNT) * 2n }),
+      }),
+    });
+    const { app } = makeApp({}, rpc);
+    const createRes = await request(app).post('/api/escrow').send({
+      payerAddress: PAYER, merchantAddress: MERCHANT, tokenContractId: TOKEN_ID, amount: AMOUNT,
+    });
+    expect(createRes.status).toBe(201);
+    const orderId = createRes.body.orderId as string;
+    const signedXdr = buildSignedDepositXdr(orderId);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/submit`)
+      .send({ signedDepositXdr: signedXdr });
+
+    expect(res.status).toBe(400);
+    // Unified envelope: error at top, detail carries structured extras
+    expect(res.body).toHaveProperty('error');
+    expect(res.body).toHaveProperty('detail');
+    expect(res.body.detail).toHaveProperty('txHash');
+    expect(res.body.detail).toHaveProperty('status');
+    expect(res.body.detail.status).toBe('mismatch');
+    // txHash and status must NOT be top-level keys
+    expect(res.body).not.toHaveProperty('txHash');
+    expect(res.body).not.toHaveProperty('status');
   });
 });
