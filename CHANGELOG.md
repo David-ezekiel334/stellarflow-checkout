@@ -12,6 +12,48 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-19 — fix/widget-poll-error-budget
+
+**Changes:**
+- `packages/widget/src/widget.js` `apiFetch`: the response body is now parsed
+  defensively. `res.json()` runs inside a try/catch; when the body is not JSON
+  (an HTML 502 page from a proxy, an empty body) the thrown error's message is
+  `HTTP <status>` plus the response status text when present. Callers and the
+  customer-facing error modal therefore never surface JSON parser internals.
+- `packages/widget/src/widget.js` `open()` / `showErrorModal`: the error modal
+  still renders the `Failed to create checkout session: …` prefix, but the
+  dispatched `stellarflow:error` event now carries the raw `apiFetch` message
+  (e.g. `HTTP 502 Bad Gateway`) so integrations can branch on the status text
+  without parsing prose. Successful-path events and modal teardown are
+  unchanged.
+- `packages/widget/src/widget.js` `startPolling`: keeps the 3-second interval
+  but now counts consecutive failures, resetting the counter on any successful
+  response. The fifth consecutive failure stops the poll interval, renders the
+  status element with the existing `sf-status review_required` styling and the
+  message `Connection lost — close this window and try again.`, and dispatches
+  exactly one `stellarflow:error` event from the container. The Pay button is
+  not disabled by this path and the modal is not closed automatically.
+- Tests (`packages/widget/src/__tests__/widget.test.js`): non-JSON 502 body
+  during `open()` produces a `stellarflow:error` whose message starts with
+  `HTTP 502` and contains no parser text; four failed polls keep polling and
+  leave the spinner state intact; the fifth failed poll stops polling (the
+  interval callback no longer fetches), sets the error status text, and
+  dispatches exactly one error event; a success between failures resets the
+  counter (four failures + one success + four further failures still polls).
+- `packages/widget/src/__tests__/__mocks__/stellar-wallets-kit.js`: gained a
+  `createButton` stub (renderPaymentUI calls it) and a `DISCONNECT` entry in
+  `KitEventType`, which the widget subscribes to.
+- `scripts/check_claims.sh`: Jest-title lookup now also scans `*.test.js` /
+  `*.spec.js` widget suites, so VERIFIED rows can name widget tests.
+- `docs/claims-audit.md`: VERIFIED rows for the four new widget tests.
+
+**Why:** `apiFetch` awaited `res.json()` unconditionally, so any non-JSON error
+body produced a JSON parse error whose message was a parser detail rather than
+a status, which the widget rendered verbatim in its error modal. The status
+poller's catch block ignored every failure indefinitely, so an unreachable API
+left the modal showing "Waiting for payment…" with a spinner for the life of
+the page while polling continued in the background.
+
 ### 2026-12-18 — feat/checkout-session-token
 
 **Changes:**

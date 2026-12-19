@@ -227,6 +227,230 @@ describe('StellarFlowWidget.render()', () => {
 
 });
 
+// ─── Shared fixtures for polling / error-path tests ─────────────────────────
+
+const NETWORK_INFO = { networkPassphrase: 'Test SDF Network ; September 2015' };
+
+function makeSession(orderId = 'order-1') {
+  const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+  return {
+    orderId,
+    status: 'pending',
+    label: 'Test Order',
+    expiresAt,
+    quote: {
+      cryptoAmount: '10.0000000',
+      assetCode: 'XLM',
+      fiatAmount: 9.99,
+      pricePerUnit: 0.999,
+      expiresAt,
+    },
+    payment: {
+      qrDataUrl: 'data:image/png;base64,AAAA',
+      sep0007Uri: 'web+stellar:pay?...',
+    },
+  };
+}
+
+function jsonResponse(body, { ok = true, status = 200, statusText = 'OK' } = {}) {
+  return { ok, status, statusText, json: async () => body };
+}
+
+function statusFetchCount(fetchMock, orderId) {
+  return fetchMock.mock.calls.filter(([url, opts]) => {
+    const method = ((opts && opts.method) || 'GET').toUpperCase();
+    return method === 'GET' && url.endsWith(`/api/checkout/${orderId}`);
+  }).length;
+}
+
+// ─── apiFetch error bodies ─────────────────────────────────────────────────
+
+describe('apiFetch error handling', () => {
+  // closeModal() clears the polling and expiry intervals that a successful
+  // open() starts, so no test leaks a live timer into later suites.
+  let activeWidget;
+
+  afterEach(() => {
+    if (activeWidget) activeWidget.closeModal();
+    activeWidget = null;
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+    jest.useRealTimers();
+  });
+
+  it('apiFetch surfaces HTTP 502 for non-JSON error bodies, never parser internals', async () => {
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+    });
+    activeWidget = widget;
+    widget.render();
+
+    // A proxy-style HTML 502 page: res.json() throws a SyntaxError whose
+    // message would otherwise leak into the customer-facing error modal.
+    const badGateway = {
+      ok: false,
+      status: 502,
+      statusText: 'Bad Gateway',
+      json: async () => { throw new SyntaxError('Unexpected token < in JSON at position 0'); },
+    };
+    global.fetch = jest.fn().mockResolvedValue(badGateway);
+
+    const errorEvents = [];
+    el.addEventListener('stellarflow:error', (e) => errorEvents.push(e.detail));
+
+    await widget.open();
+
+    expect(errorEvents).toHaveLength(1);
+    expect(errorEvents[0].message).toMatch(/^HTTP 502/);
+    expect(errorEvents[0].message).not.toMatch(/JSON|token|parse|SyntaxError/i);
+    expect(document.querySelector('.sf-error').textContent).toContain('HTTP 502');
+  });
+});
+
+// ─── Status polling resilience ─────────────────────────────────────────────
+
+describe('Status polling failure budget', () => {
+  // closeModal() clears the polling and expiry intervals; without it every
+  // test here would leak a live interval into the rest of the run.
+  let activeWidget;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    if (activeWidget) activeWidget.closeModal();
+    activeWidget = null;
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+    jest.useRealTimers();
+  });
+
+  function openWithPolling(orderId = 'order-1') {
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+    });
+    widget.render();
+    const session = makeSession(orderId);
+    activeWidget = widget;
+    // 'ok' serves healthy responses; 'fail' rejects the status poll to
+    // simulate an unreachable API. The mode is flipped in place so a single
+    // fetch mock records every call across the whole test.
+    const state = { mode: 'ok' };
+    global.fetch = jest.fn((url, opts = {}) => {
+      const method = (opts.method || 'GET').toUpperCase();
+      if (method === 'GET' && url.endsWith(`/api/checkout/${orderId}`)) {
+        if (state.mode === 'fail') return Promise.reject(new TypeError('Failed to fetch'));
+        return Promise.resolve(jsonResponse({ orderId, status: 'pending', expiresAt: session.expiresAt }));
+      }
+      if (method === 'GET' && url.endsWith('/api/network')) {
+        return Promise.resolve(jsonResponse(NETWORK_INFO));
+      }
+      if (method === 'POST' && url.endsWith('/api/checkout')) {
+        return Promise.resolve(jsonResponse(session));
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${method} ${url}`));
+    });
+    return { el, widget, session, state, open: () => widget.open() };
+  }
+
+  async function tickPolls(times) {
+    for (let i = 0; i < times; i += 1) {
+      await jest.advanceTimersByTimeAsync(3000);
+    }
+  }
+
+  it('four consecutive failed polls keep polling and leave the spinner state intact', async () => {
+    const { widget, session, state, open } = openWithPolling('order-1');
+    await open();
+    const orderId = session.orderId;
+    state.mode = 'fail';
+
+    await tickPolls(4);
+
+    expect(statusFetchCount(global.fetch, orderId)).toBe(4);
+    expect(widget.pollInterval).not.toBeNull();
+
+    const statusEl = document.getElementById(`sf-status-${orderId}`);
+    expect(statusEl.className).toContain('pending');
+    expect(statusEl.querySelector('.sf-spinner')).not.toBeNull();
+    expect(statusEl.textContent).toContain('Waiting for payment');
+    expect(document.querySelector('.sf-modal-backdrop')).not.toBeNull();
+  });
+
+  it('the fifth consecutive failed poll stops polling, renders the error status, and dispatches exactly one error event', async () => {
+    const { el, widget, session, state, open } = openWithPolling('order-2');
+    await open();
+    const orderId = session.orderId;
+    state.mode = 'fail';
+
+    const errorEvents = [];
+    el.addEventListener('stellarflow:error', (e) => errorEvents.push(e.detail));
+
+    await tickPolls(5);
+
+    expect(statusFetchCount(global.fetch, orderId)).toBe(5);
+    expect(widget.pollInterval).toBeNull();
+
+    // The interval callback no longer fetches.
+    const callsAfterStop = global.fetch.mock.calls.length;
+    await tickPolls(3);
+    expect(global.fetch.mock.calls.length).toBe(callsAfterStop);
+
+    const statusEl = document.getElementById(`sf-status-${orderId}`);
+    expect(statusEl.className).toContain('review_required');
+    expect(statusEl.textContent).toBe('Connection lost — close this window and try again.');
+    expect(statusEl.querySelector('.sf-spinner')).toBeNull();
+
+    expect(errorEvents).toHaveLength(1);
+    expect(errorEvents[0]).toEqual({ message: 'Connection lost — close this window and try again.' });
+
+    // The modal is not torn down automatically.
+    expect(document.querySelector('.sf-modal-backdrop')).not.toBeNull();
+  });
+
+  it('a successful poll between failures resets the consecutive-failure counter', async () => {
+    const { el, widget, session, state, open } = openWithPolling('order-3');
+    await open();
+    const orderId = session.orderId;
+
+    const errorEvents = [];
+    el.addEventListener('stellarflow:error', (e) => errorEvents.push(e.detail));
+
+    state.mode = 'fail';
+    await tickPolls(4);
+    state.mode = 'ok';
+    await tickPolls(1);
+    state.mode = 'fail';
+    await tickPolls(4);
+
+    // Nine polls after open: four failures, one success, four failures —
+    // the failure streak never reaches five, so polling must still be live.
+    expect(statusFetchCount(global.fetch, orderId)).toBe(9);
+    expect(widget.pollInterval).not.toBeNull();
+    expect(errorEvents).toHaveLength(0);
+
+    const statusEl = document.getElementById(`sf-status-${orderId}`);
+    expect(statusEl.className).toContain('pending');
+    expect(statusEl.querySelector('.sf-spinner')).not.toBeNull();
+
+    // One more poll must still fire: flip back to a healthy response so the
+    // probe itself cannot become the fifth consecutive failure.
+    state.mode = 'ok';
+    await tickPolls(1);
+    expect(statusFetchCount(global.fetch, orderId)).toBe(10);
+    expect(widget.pollInterval).not.toBeNull();
+  });
+});
+
 // ─── Modal keyboard accessibility ────────────────────────────────────────────
 
 describe('Modal keyboard accessibility', () => {

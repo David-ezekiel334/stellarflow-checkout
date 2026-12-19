@@ -52,10 +52,12 @@ find_test() {
   fi
 
   # 2. Jest title in single or double quotes inside a test file.
-  if grep -r --include="*.test.ts" --include="*.spec.ts" --include="*.test.tsx" --include="*.spec.tsx" -qF "'${name}'" "${REPO_ROOT}/packages/"; then
+  #    Widget suites are plain JavaScript (.test.js), so those files are
+  #    included alongside the TypeScript suites.
+  if grep -r --include="*.test.ts" --include="*.spec.ts" --include="*.test.tsx" --include="*.spec.tsx" --include="*.test.js" --include="*.spec.js" -qF "'${name}'" "${REPO_ROOT}/packages/"; then
     return 0
   fi
-  if grep -r --include="*.test.ts" --include="*.spec.ts" --include="*.test.tsx" --include="*.spec.tsx" -qF "\"${name}\"" "${REPO_ROOT}/packages/"; then
+  if grep -r --include="*.test.ts" --include="*.spec.ts" --include="*.test.tsx" --include="*.spec.tsx" --include="*.test.js" --include="*.spec.js" -qF "\"${name}\"" "${REPO_ROOT}/packages/"; then
     return 0
   fi
 
