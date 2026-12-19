@@ -158,6 +158,7 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Rust tests run with `npm run test:contracts` | CONTRIBUTING.md § Testing | `package.json` `test:contracts` script | npm script invokes `cargo test --manifest-path`; verified by running directly | REWORDED |
 | Non-custodial invariant maintained in every contribution | CONTRIBUTING.md § Before you start | `escrow-router.ts`, `checkout-router.ts` | `HAPPY PATH: valid signed deposit → 200, status deposited, submitSignedTx called once` | VERIFIED |
 | `Cargo.lock` committed (not gitignored) | CONTRIBUTING.md § Rust/Soroban setup §1 | `contracts/escrow/Cargo.lock` | File present and tracked; structural claim | VERIFIED |
+| CI runs the production build (`npm run build`) and then `npm run verify:sri`, which recomputes the widget bundle's sha384 digest and size against the SRI manifest and requires the demo public copy to be byte-identical to the dist bundle | .github/workflows/ci.yml Build + Verify widget SRI manifest steps; scripts/verify_widget_sri.js | `scripts/verify_widget_sri.js`, root `package.json` `verify:sri` | Structural claim verified by reading the workflow and the script; the bundle, manifest, and demo copy are gitignored build artefacts, so no Jest test covers them | REWORDED |
 
 ---
 
