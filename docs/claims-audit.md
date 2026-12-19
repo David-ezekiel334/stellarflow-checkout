@@ -210,6 +210,9 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Four consecutive failed status polls keep polling and leave the spinner state intact | widget.js `startPolling` failure budget | `packages/widget/src/widget.js` `startPolling` | `four consecutive failed polls keep polling and leave the spinner state intact` | VERIFIED |
 | The fifth consecutive failed poll stops polling, renders the connection-lost status, and dispatches exactly one error event | widget.js `startPolling` terminal branch | `packages/widget/src/widget.js` `startPolling` | `the fifth consecutive failed poll stops polling, renders the error status, and dispatches exactly one error event` | VERIFIED |
 | A successful poll between failures resets the consecutive-failure counter | widget.js `startPolling` reset on success | `packages/widget/src/widget.js` `startPolling` | `a successful poll between failures resets the consecutive-failure counter` | VERIFIED |
+| Containers whose data-fiat-amount is "0", "abc", "9,99", or missing render a disabled placeholder instead of a checkout button | widget.js `init` fiat-amount validation | `packages/widget/src/widget.js` `init` | `invalid data-fiat-amount values render the disabled placeholder, not a checkout button` | VERIFIED |
+| data-asset must be exactly "XLM" or "USDC" when present; "xlm"/"BTC" render the placeholder, valid values the normal Pay button | widget.js `init` asset whitelist | `packages/widget/src/widget.js` `init` | `data-asset "xlm" and "BTC" render the placeholder; "XLM" and "USDC" render the normal Pay button` | VERIFIED |
+| Init-time validation failures log one console.error naming the attribute, its value, and the container index/selector context | widget.js `init` error logging | `packages/widget/src/widget.js` `init` | `logs one console.error naming the offending attribute, its value, and the container index/selector context` | VERIFIED |
 
 ---
 

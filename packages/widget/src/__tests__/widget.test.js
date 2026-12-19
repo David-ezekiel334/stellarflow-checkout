@@ -97,6 +97,110 @@ describe('StellarFlow.init()', () => {
     // Containers don't share DOM
     expect(c1.contains(c2)).toBe(false);
   });
+
+  // ── Init-time validation of data-fiat-amount and data-asset ──────────────
+
+  /**
+   * Create a [data-stellarflow] container with explicit attribute presence:
+   * any key mapped to `undefined` is left off the element entirely (jsdom
+   * would otherwise stringify null into the attribute value).
+   */
+  function makeRawContainer({ fiatAmount, asset } = {}) {
+    const el = document.createElement('div');
+    el.setAttribute('data-stellarflow', '');
+    el.setAttribute('data-api-url', 'https://store.example.com');
+    el.setAttribute('data-label', 'Validated Order');
+    if (fiatAmount !== undefined) el.setAttribute('data-fiat-amount', fiatAmount);
+    if (asset !== undefined) el.setAttribute('data-asset', asset);
+    document.body.appendChild(el);
+    return el;
+  }
+
+  function silenceConsoleError() {
+    return jest.spyOn(console, 'error').mockImplementation(() => {});
+  }
+
+  it('invalid data-fiat-amount values render the disabled placeholder, not a checkout button', () => {
+    const spy = silenceConsoleError();
+    try {
+      for (const fiatAmount of ['0', 'abc', '9,99', undefined]) {
+        document.body.innerHTML = '';
+        const el = makeRawContainer({ fiatAmount });
+
+        init();
+
+        const btn = el.querySelector('button');
+        expect(btn).not.toBeNull();
+        expect(btn.disabled).toBe(true);
+        expect(btn.getAttribute('aria-disabled')).toBe('true');
+        expect(btn.title).toContain('data-fiat-amount');
+        // The placeholder carries no checkout wiring: clicking it must not
+        // bootstrap a session or open the modal.
+        btn.click();
+        expect(document.querySelector('.sf-modal-backdrop')).toBeNull();
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('data-asset "xlm" and "BTC" render the placeholder; "XLM" and "USDC" render the normal Pay button', () => {
+    const spy = silenceConsoleError();
+    try {
+      for (const asset of ['xlm', 'BTC']) {
+        document.body.innerHTML = '';
+        const el = makeRawContainer({ fiatAmount: '5', asset });
+
+        init();
+
+        const btn = el.querySelector('button');
+        expect(btn.disabled).toBe(true);
+        expect(btn.getAttribute('aria-disabled')).toBe('true');
+        expect(btn.title).toContain('data-asset');
+        expect(btn.title).toContain(asset);
+      }
+
+      for (const asset of ['XLM', 'USDC', undefined]) {
+        document.body.innerHTML = '';
+        const el = makeRawContainer({ fiatAmount: '19.99', asset });
+
+        init();
+
+        const btn = el.querySelector('button');
+        expect(btn.disabled).toBe(false);
+        expect(btn.getAttribute('aria-disabled')).toBeNull();
+        expect(btn.title).toBe('');
+        expect(btn.textContent).toMatch(/pay/i);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('logs one console.error naming the offending attribute, its value, and the container index/selector context', () => {
+    const spy = silenceConsoleError();
+    try {
+      const badAmount = makeRawContainer({ fiatAmount: '9,99' });
+      const badAsset = makeRawContainer({ fiatAmount: '5', asset: 'BTC' });
+
+      init();
+
+      expect(spy).toHaveBeenCalledTimes(2);
+      const messages = spy.mock.calls.map((args) => args.join(' '));
+      expect(messages.some((m) =>
+        m.includes('data-fiat-amount') && m.includes('9,99') &&
+        m.includes('container 0') && m.includes('[data-stellarflow]'))).toBe(true);
+      expect(messages.some((m) =>
+        m.includes('data-asset') && m.includes('BTC') &&
+        m.includes('container 1') && m.includes('[data-stellarflow]'))).toBe(true);
+
+      // Placeholder buttons were still rendered for both containers.
+      expect(badAmount.querySelector('button').disabled).toBe(true);
+      expect(badAsset.querySelector('button').disabled).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 // ─── StellarFlowWidget ────────────────────────────────────────────────────────
