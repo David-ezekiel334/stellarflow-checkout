@@ -146,7 +146,9 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | All API endpoints validate input types and reject invalid values with 400 responses (NaN). | SECURITY.md § Input validation | `checkout-router.ts` `POST /api/checkout` fiatAmount guard | `POST /checkout returns 400 for fiatAmount: NaN` | VERIFIED |
 | Rate limiting applied to /api routes | SECURITY.md § Rate limiting | `packages/demo/src/app.ts` `buildDemoApp` | `third request to /api returns 429 with injected limiterConfig` | VERIFIED |
 | Session store in-memory (demo default); server restart loses state but on-chain funds safe | SECURITY.md § Session store persistence | `escrow-router.ts` `EscrowSessionStore` | `404 when session not found` | VERIFIED |
-| HTTP webhook delivery retries on 5xx/network errors; at most 3 attempts with 1 s / 5 s delays | SECURITY.md § Known limitations | `http-webhook-handler.ts` `createHttpWebhookHandler` | `swallows a non-2xx response and does not throw`, `swallows a network error (fetch throws) and does not propagate` | VERIFIED |
+| HTTP webhook delivery retries on 5xx/network errors; at most 3 attempts with 1 s / 5 s delays | SECURITY.md § Known limitations | `http-webhook-handler.ts` `createHttpWebhookHandler` | `succeeds on the second attempt after one 503`, `exhausts all three attempts and logs only the final failure`, `a 400 response produces exactly one call and no retry`, `a thrown fetch error retries like a 5xx` | VERIFIED |
+| Each delivery attempt for the same event carries the same X-StellarFlow-Delivery-Id header; different events get different ids | SECURITY.md § Known limitations | `http-webhook-handler.ts` `createHttpWebhookHandler` | `the delivery-id header is identical across retry attempts and differs between two separate events` | VERIFIED |
+| Delivery failures still never propagate into SessionManager | SECURITY.md § Known limitations | `http-webhook-handler.ts` `createHttpWebhookHandler` | `swallows a non-2xx response and does not throw`, `swallows a network error (fetch throws) and does not propagate` | VERIFIED |
 
 ---
 

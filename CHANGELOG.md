@@ -12,25 +12,18 @@ checklist.
 
 ## [Unreleased]
 
-### 2025-07-14 — fix/pending-expiry-late-payment-90
+### 2025-07-14 — feat/webhook-retry-93
 
 **Changes:**
-- `packages/server/src/checkout-router.ts`: `GET /api/checkout/:orderId` now transitions both `pending` and `submitting` sessions to `expired` once `expiresAt` has passed (previously only `submitting` was checked). Polling clients and the widget get a definitive terminal state for quotes that expired before a customer submitted a transaction.
-- `packages/demo/src/app.ts`: the `setInterval` sweep now also expires `pending` sessions past `expiresAt`, not just `submitting` ones.
-- `packages/server/src/payment-processor.ts`: `PaymentProcessor.process` previously returned early for `expired` sessions, silently dropping real late payments. It now runs `matchPayment` on `expired` sessions and fires a `payment.review_required` webhook (via `SessionManager.fireReviewWebhookOnly`) when the payment matches or is otherwise reviewable. The stored session status is never changed from `expired` — the merchant decides manually what to do with funds that arrived after the quote window closed. Duplicate late events are filtered by the existing idempotency store.
-- `packages/server/src/session-manager.ts`: added `fireReviewWebhookOnly(orderId, txHash, reason, reviewStatus)` which fires a review webhook without updating the stored session status. Used by `PaymentProcessor` for expired-session late-payment surfacing.
-- `packages/server/src/__tests__/checkout-router.test.ts`: added test `GET /:orderId transitions pending→expired after expiresAt` (mirrors the existing `submitting→expired` test).
-- `packages/server/src/__tests__/payment-processor.test.ts`: added three tests for expired-session late-payment handling: matched payment keeps status expired and fires review webhook; wrong-asset late payment fires review webhook; duplicate late event fires only one webhook.
-- `ARCHITECTURE.md` Gap 1 section updated: marks the expiry issue resolved and documents the late-payment surfacing behaviour.
-- `README.md` known-limitation #5 updated to reflect both `pending` and `submitting` are now expired automatically.
-- `docs/claims-audit.md`: added VERIFIED rows for the new tests.
+- `packages/server/src/http-webhook-handler.ts`: added bounded retry with backoff. Up to 3 delivery attempts per event (initial + 2 retries) with delays of 1 s then 5 s. Network errors and 5xx responses are retried; a non-429 4xx is a permanent rejection. Only the final failure is logged; `SessionManager` is never disrupted.
+- `packages/server/src/http-webhook-handler.ts`: added `X-StellarFlow-Delivery-Id` header (hex of 16 random bytes, fixed per event, identical across retries) so merchant endpoints can deduplicate retried deliveries. The `retryDelaysMs` option overrides delays; `[]` disables retrying.
+- `packages/server/src/__tests__/http-webhook-handler.test.ts`: added tests with injected `fetchImpl` and `jest.useFakeTimers()`: success on second attempt after one 503; exhaustion after three failures (exactly three calls); 400 → one call; delivery-id identical across retries and distinct between events; thrown fetch error retries like 5xx.
+- `SECURITY.md`: replaced the "fire-and-forget with no retry" known-limitation bullet with the bounded retry description including the delivery-id header; added a deduplication note to the merchant verification key-points list.
+- `docs/claims-audit.md`: added VERIFIED rows for the new retry and delivery-id tests.
 
-**Why:** Issue #90 — pending sessions never expired, and late payments for expired sessions were silently dropped. Merchants with expired quotes had no signal that funds arrived.
+**Why:** Issue #93 — merchants whose endpoint restarts lose payment confirmations with no recovery path. The bounded retry with a fixed delivery-id lets endpoints restart and still receive the confirmation, while the deduplication id prevents double-processing on retry.
 
-**Tests:** `npm run lint`, `npm run typecheck`, `npm test`, `bash scripts/check_claims.sh` all pass.
-
-closes #90
-
+closes #93
 
 ### 2026-12-23 — demo/test-suite-102
 
