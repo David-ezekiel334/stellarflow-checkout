@@ -22,6 +22,7 @@ import type { Horizon } from '@stellar/stellar-sdk';
 
 const MERCHANT = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 const CUSTOMER = 'GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN';
+const THIRD_PARTY = 'GD6WNNTW664WH7FXC5HUMVLDX4TEVB2WKUFOA53ZZDMAUPMLM2DEAMW';
 const USDC_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 const TX_HASH = 'deadbeefdeadbeef1234567890abcdef1234567890abcdef1234567890abcdef';
 
@@ -38,6 +39,28 @@ function makePaymentRecord(
     to: MERCHANT,
     amount: '100.0000000',
     asset_type: 'native',
+    ...overrides,
+  } as unknown as Horizon.ServerApi.OperationRecord;
+}
+
+/**
+ * Builds a minimal create_claimable_balance record following the real
+ * Horizon operation record shape (documented at
+ * https://developers.stellar.org/docs/data/horizon/api-reference/resources/operations/object/claimable-balance).
+ */
+function makeClaimableBalanceRecord(
+  overrides: Partial<Record<string, unknown>> = {},
+): Horizon.ServerApi.OperationRecord {
+  return {
+    type: 'create_claimable_balance',
+    id: '99999',
+    paging_token: '99999',
+    transaction_hash: TX_HASH,
+    created_at: '2024-01-01T00:00:00Z',
+    sponsor: CUSTOMER,
+    asset: 'native',
+    amount: '50.0000000',
+    claimants: [{ destination: MERCHANT, predicate: {} }],
     ...overrides,
   } as unknown as Horizon.ServerApi.OperationRecord;
 }
@@ -159,6 +182,107 @@ describe('parseHorizonRecord', () => {
     const record = makePaymentRecord();
     const event = parseHorizonRecord(record, undefined, undefined, '2024-01-01T00:00:00Z');
     expect(event!.createdAt).toBe(1704067200);
+  });
+
+  // ─── create_claimable_balance ───────────────────────────────────────────────
+
+  it('parses a create_claimable_balance record with native asset when merchant is a claimant', () => {
+    const record = makeClaimableBalanceRecord();
+    const event = parseHorizonRecord(record, 'id', '7', '2024-01-01T00:00:00Z', MERCHANT);
+
+    expect(event).not.toBeNull();
+    expect(event!.asset).toEqual({ code: 'XLM' });
+    expect(event!.amount).toBe('50.0000000');
+    expect(event!.to).toBe(MERCHANT);
+    expect(event!.from).toBe(CUSTOMER);
+    expect(event!.txHash).toBe(TX_HASH);
+    expect(event!.memo).toEqual({ type: 'id', value: 7n });
+  });
+
+  it('parses a create_claimable_balance record with credit_alphanum4 asset (combined asset string)', () => {
+    const record = makeClaimableBalanceRecord({
+      asset: `USDC:${USDC_ISSUER}`,
+      amount: '25.0000000',
+    });
+    const event = parseHorizonRecord(record, 'id', '8', undefined, MERCHANT);
+
+    expect(event).not.toBeNull();
+    expect(event!.asset).toEqual({ code: 'USDC', issuer: USDC_ISSUER });
+    expect(event!.amount).toBe('25.0000000');
+    expect(event!.to).toBe(MERCHANT);
+  });
+
+  it('parses a create_claimable_balance record with credit_alphanum4 asset (separate asset fields)', () => {
+    const record = makeClaimableBalanceRecord({
+      asset: undefined,
+      asset_type: 'credit_alphanum4',
+      asset_code: 'USDC',
+      asset_issuer: USDC_ISSUER,
+      amount: '30.0000000',
+    });
+    const event = parseHorizonRecord(record, undefined, undefined, undefined, MERCHANT);
+
+    expect(event).not.toBeNull();
+    expect(event!.asset).toEqual({ code: 'USDC', issuer: USDC_ISSUER });
+    expect(event!.amount).toBe('30.0000000');
+  });
+
+  it('returns null for create_claimable_balance when merchant is NOT a claimant', () => {
+    const record = makeClaimableBalanceRecord({
+      claimants: [{ destination: THIRD_PARTY, predicate: {} }],
+    });
+    const event = parseHorizonRecord(record, 'id', '7', undefined, MERCHANT);
+
+    expect(event).toBeNull();
+  });
+
+  it('returns null for create_claimable_balance when no merchantAddress is provided', () => {
+    const record = makeClaimableBalanceRecord();
+    // Called without merchantAddress argument (old call-site compatibility)
+    const event = parseHorizonRecord(record, 'id', '7');
+
+    expect(event).toBeNull();
+  });
+
+  it('returns null for create_claimable_balance when merchant is not in a multi-claimant list', () => {
+    const record = makeClaimableBalanceRecord({
+      claimants: [
+        { destination: THIRD_PARTY, predicate: {} },
+        { destination: CUSTOMER, predicate: {} },
+      ],
+    });
+    const event = parseHorizonRecord(record, 'id', '7', undefined, MERCHANT);
+
+    expect(event).toBeNull();
+  });
+
+  it('produces a PaymentEvent when merchant is one of multiple claimants', () => {
+    const record = makeClaimableBalanceRecord({
+      claimants: [
+        { destination: THIRD_PARTY, predicate: {} },
+        { destination: MERCHANT, predicate: {} },
+      ],
+    });
+    const event = parseHorizonRecord(record, undefined, undefined, undefined, MERCHANT);
+
+    expect(event).not.toBeNull();
+    expect(event!.to).toBe(MERCHANT);
+  });
+
+  it('sets from to empty string for create_claimable_balance records with no sponsor', () => {
+    const record = makeClaimableBalanceRecord({ sponsor: undefined });
+    const event = parseHorizonRecord(record, undefined, undefined, undefined, MERCHANT);
+
+    expect(event).not.toBeNull();
+    expect(event!.from).toBe('');
+  });
+
+  it('sets txHash to empty string for create_claimable_balance records with no transaction_hash', () => {
+    const record = makeClaimableBalanceRecord({ transaction_hash: undefined });
+    const event = parseHorizonRecord(record, undefined, undefined, undefined, MERCHANT);
+
+    expect(event).not.toBeNull();
+    expect(event!.txHash).toBe('');
   });
 });
 

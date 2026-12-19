@@ -313,6 +313,12 @@ Key design decisions:
   that arrive during server downtime are not silently missed on restart.
 - **XDR validation:** the `/submit` endpoint validates destination, asset, amount, and
   MEMO_ID before forwarding to Horizon — prevents request forgery.
+- **Claimable-balance deliveries:** when a wallet settles a checkout as a `create_claimable_balance`
+  operation (which wallets use when the merchant account cannot hold the asset directly), the
+  Horizon listener recognises the record and emits a `PaymentEvent` with the merchant as the
+  recipient, provided the merchant address appears in the claimant list. The balance is not
+  claimed on the merchant's behalf — that would require signing authority — but the session
+  proceeds through memo-matching and confirmation as normal.
 
 Full rationale in [ARCHITECTURE.md](ARCHITECTURE.md).
 
