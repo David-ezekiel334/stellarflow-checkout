@@ -804,6 +804,54 @@ class StellarFlowWidget {
 
 // ─── Stellar logo icon ────────────────────────────────────────────────────────
 
+// ─── Init-time container validation ──────────────────────────────────────────
+
+/**
+ * Assets the widget may request a quote for. Case-sensitive on purpose: the
+ * checkout server validates `assetCode` against exactly these two values, so
+ * a typo like data-asset="xlm" would otherwise surface only after a customer
+ * clicks the button, as a server-side 400 inside the modal.
+ */
+const SUPPORTED_ASSETS = ['XLM', 'USDC'];
+
+/**
+ * Render a disabled placeholder button into a container whose configuration
+ * failed init-time validation. The placeholder keeps the widget's layout
+ * stable (same .sf-btn styling, including the existing :disabled rules) and
+ * explains the offending attribute through `title` so merchants can diagnose
+ * a misconfigured embed without opening the modal or the network tab.
+ */
+function renderDisabledPlaceholder(el, attribute, value) {
+  el.innerHTML = '';
+  const btn = document.createElement('button');
+  btn.className = 'sf-btn';
+  btn.disabled = true;
+  btn.setAttribute('aria-disabled', 'true');
+  btn.title = `StellarFlow checkout unavailable: ${attribute}="${value}" is invalid`;
+  btn.textContent = 'Pay with Stellar';
+  el.appendChild(btn);
+}
+
+/**
+ * data-fiat-amount must parse (via Number) to a finite value greater than 0.
+ * Missing, empty, zero, non-numeric, and locale-formatted values ("9,99")
+ * all fail this check and render the disabled placeholder.
+ */
+function isValidFiatAmount(raw) {
+  const parsed = Number(raw);
+  return raw !== undefined && raw !== '' && Number.isFinite(parsed) && parsed > 0;
+}
+
+/**
+ * data-asset is optional (default XLM) but, when present, must be exactly
+ * 'XLM' or 'USDC' — the values the checkout server accepts.
+ */
+function isValidAsset(raw) {
+  return raw === undefined || raw === '' || SUPPORTED_ASSETS.includes(raw);
+}
+
+// ─── Stellar logo icon ────────────────────────────────────────────────────────
+
 const STELLAR_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
   <path d="M21.41 8.65l-.021.01L3.64 16.36l-.48-1.04 17.75-8.02c-.67-2.98-3.33-5.19-6.51-5.19-3.67 0-6.65 2.98-6.65 6.65 0 1.38.42 2.66 1.14 3.72L7.44 13.5C6.54 12.14 6 10.51 6 8.76 6 4.22 9.69.53 14.23.53c3.87 0 7.15 2.55 8.26 6.06l.01.03-1.09.03zM2.59 15.35l.02-.01 17.75-8.02.48 1.04L3.09 16.38c.67 2.98 3.33 5.19 6.51 5.19 3.67 0 6.65-2.98 6.65-6.65 0-1.38-.42-2.66-1.14-3.72l1.44-.02c.9 1.37 1.43 3 1.43 4.74 0 4.54-3.69 8.23-8.23 8.23-3.87 0-7.15-2.55-8.26-6.06l-.01-.03 1.09-.71z"/>
 </svg>`;
@@ -816,8 +864,9 @@ const STELLAR_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" fill="curr
  */
 function init(selector) {
   injectStyles();
-  const containers = document.querySelectorAll(selector || '[data-stellarflow]');
-  containers.forEach((el) => {
+  const usedSelector = selector || '[data-stellarflow]';
+  const containers = document.querySelectorAll(usedSelector);
+  containers.forEach((el, index) => {
     const config = {
       apiUrl: (el.dataset.apiUrl || '').replace(/\/$/, ''),
       fiatAmount: el.dataset.fiatAmount || '0',
@@ -826,6 +875,25 @@ function init(selector) {
     };
     if (!config.apiUrl) {
       console.error('[StellarFlow] data-api-url is required on', el);
+      return;
+    }
+    // Validate the remaining attributes at init time so a misconfigured embed
+    // surfaces immediately, in the merchant's console, instead of as a
+    // server-side 400 inside the checkout modal after a customer clicks.
+    if (!isValidFiatAmount(el.dataset.fiatAmount)) {
+      console.error(
+        `[StellarFlow] container ${index} (selector "${usedSelector}"): ` +
+        `data-fiat-amount="${el.dataset.fiatAmount ?? ''}" must parse to a finite number greater than 0`
+      );
+      renderDisabledPlaceholder(el, 'data-fiat-amount', el.dataset.fiatAmount ?? '');
+      return;
+    }
+    if (!isValidAsset(el.dataset.asset)) {
+      console.error(
+        `[StellarFlow] container ${index} (selector "${usedSelector}"): ` +
+        `data-asset="${el.dataset.asset ?? ''}" must be exactly "XLM" or "USDC"`
+      );
+      renderDisabledPlaceholder(el, 'data-asset', el.dataset.asset ?? '');
       return;
     }
     const widget = new StellarFlowWidget(el, config);

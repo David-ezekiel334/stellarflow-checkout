@@ -13,6 +13,7 @@
     "test": "jest --passWithNoTests",
     "test:coverage": "jest --coverage --passWithNoTests",
     "test:contracts": "cargo test --manifest-path contracts/escrow/Cargo.toml",
+    "verify:sri": "node scripts/verify_widget_sri.js",
     "clean": "npm run clean --workspaces --if-present && rm -rf node_modules"
   },
   "devDependencies": {

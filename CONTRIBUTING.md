@@ -111,6 +111,22 @@ The memo-matching logic in `core/src/memo-matcher.ts` must maintain high test co
 - [ ] `npm run lint` passes with no errors
 - [ ] `npm run typecheck` passes with no errors
 - [ ] `npm test` passes
+- [ ] `npm run build` and `npm run verify:sri` pass whenever anything under
+      `packages/widget/src/` (or its build config) changed. The build
+      regenerates `packages/widget/dist/stellarflow-widget.js`, its SRI
+      manifest, and the postbuild copy at
+      `packages/demo/public/stellarflow-widget.js`; `verify:sri` fails if the
+      manifest digest/size or the demo copy drifts from the freshly built
+      bundle.
+- [ ] Changing widget source requires rebuilding so the demo page's pinned
+      `integrity` attribute and the manifest stay in sync. After rebuilding,
+      copy the `sri` value from
+      `packages/widget/dist/stellarflow-widget.manifest.json` into the
+      `<script src="/stellarflow-widget.js" integrity="…">` tag in
+      `packages/demo/public/index.html`. That pin refresh stays a manual step on
+      purpose — nothing rewrites the page automatically — so a stale pin makes
+      the browser reject the script under SRI; `npm run verify:sri` catches the
+      bundle/manifest/demo-copy drift, not a stale page pin.
 - [ ] New features have tests
 - [ ] Security-sensitive changes are noted in the PR description
 - [ ] Non-custodial invariant is maintained

@@ -39,6 +39,19 @@ jobs:
       - name: Test
         run: npm run test:coverage
 
+      # Production build: exercises the widget's esbuild IIFE bundle, the SRI
+      # manifest emission, and the demo server's compile-to-dist path used by
+      # render.yaml's start command. Without this step a dependency or bundling
+      # regression could merge while every check above stays green.
+      - name: Build
+        run: npm run build
+
+      # Verifies the built artefacts are in sync: the manifest's sha384 digest
+      # and byte size must match the dist bundle, and the demo public copy must
+      # be byte-identical to it (the widget postbuild hook performs the copy).
+      - name: Verify widget SRI manifest
+        run: npm run verify:sri
+
       # Claims audit: verifies every backtick-quoted test name in docs/claims-audit.md
       # exists in the test files. This step has no npm dependency and could be
       # extracted into a separate job in a future workflow refactor.
