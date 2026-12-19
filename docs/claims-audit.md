@@ -180,6 +180,7 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Rust tests run with `npm run test:contracts` | CONTRIBUTING.md § Testing | `package.json` `test:contracts` script | npm script invokes `cargo test --manifest-path`; verified by running directly | REWORDED |
 | Non-custodial invariant maintained in every contribution | CONTRIBUTING.md § Before you start | `escrow-router.ts`, `checkout-router.ts` | `HAPPY PATH: valid signed deposit → 200, status deposited, submitSignedTx called once` | VERIFIED |
 | `Cargo.lock` committed (not gitignored) | CONTRIBUTING.md § Rust/Soroban setup §1 | `contracts/escrow/Cargo.lock` | File present and tracked; structural claim | VERIFIED |
+| CI runs the production build (`npm run build`) and then `npm run verify:sri`, which recomputes the widget bundle's sha384 digest and size against the SRI manifest and requires the demo public copy to be byte-identical to the dist bundle | .github/workflows/ci.yml Build + Verify widget SRI manifest steps; scripts/verify_widget_sri.js | `scripts/verify_widget_sri.js`, root `package.json` `verify:sri` | Structural claim verified by reading the workflow and the script; the bundle, manifest, and demo copy are gitignored build artefacts, so no Jest test covers them | REWORDED |
 
 ---
 
@@ -227,10 +228,13 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 
 | Claim | Source § section | Implementing function/file | Test name | Status |
 |-------|-----------------|---------------------------|-----------|--------|
-| Non-JSON error bodies surface an HTTP status message, never JSON parser internals | README.md § Embed the widget (error handling); widget.js `apiFetch` header | `packages/widget/src/widget.js` `apiFetch` | — (implementation reviewed; the widget suite has no `apiFetch` non-JSON-body test yet) | REWORDED |
-| Four consecutive failed status polls keep polling and leave the spinner state intact | widget.js `startPolling` failure budget | `packages/widget/src/widget.js` `startPolling` | — (budget constant and loop reviewed; the widget suite has no failure-budget test yet) | REWORDED |
-| The fifth consecutive failed poll stops polling, renders the connection-lost status, and dispatches exactly one error event | widget.js `startPolling` terminal branch | `packages/widget/src/widget.js` `startPolling` | — (terminal branch reviewed; the widget suite has no fifth-failure test yet) | REWORDED |
-| A successful poll between failures resets the consecutive-failure counter | widget.js `startPolling` reset on success | `packages/widget/src/widget.js` `startPolling` | — (reset branch reviewed; the widget suite has no reset-between-failures test yet) | REWORDED |
+| Non-JSON error bodies surface an HTTP status message, never JSON parser internals | README.md § Embed the widget (error handling); widget.js `apiFetch` header | `packages/widget/src/widget.js` `apiFetch` | `apiFetch surfaces HTTP 502 for non-JSON error bodies, never parser internals` | VERIFIED |
+| Four consecutive failed status polls keep polling and leave the spinner state intact | widget.js `startPolling` failure budget | `packages/widget/src/widget.js` `startPolling` | `four consecutive failed polls keep polling and leave the spinner state intact` | VERIFIED |
+| The fifth consecutive failed poll stops polling, renders the connection-lost status, and dispatches exactly one error event | widget.js `startPolling` terminal branch | `packages/widget/src/widget.js` `startPolling` | `the fifth consecutive failed poll stops polling, renders the error status, and dispatches exactly one error event` | VERIFIED |
+| A successful poll between failures resets the consecutive-failure counter | widget.js `startPolling` reset on success | `packages/widget/src/widget.js` `startPolling` | `a successful poll between failures resets the consecutive-failure counter` | VERIFIED |
+| Containers whose data-fiat-amount is "0", "abc", "9,99", or missing render a disabled placeholder instead of a checkout button | widget.js `init` fiat-amount validation | `packages/widget/src/widget.js` `init` | `invalid data-fiat-amount values render the disabled placeholder, not a checkout button` | VERIFIED |
+| data-asset must be exactly "XLM" or "USDC" when present; "xlm"/"BTC" render the placeholder, valid values the normal Pay button | widget.js `init` asset whitelist | `packages/widget/src/widget.js` `init` | `data-asset "xlm" and "BTC" render the placeholder; "XLM" and "USDC" render the normal Pay button` | VERIFIED |
+| Init-time validation failures log one console.error naming the attribute, its value, and the container index/selector context | widget.js `init` error logging | `packages/widget/src/widget.js` `init` | `logs one console.error naming the offending attribute, its value, and the container index/selector context` | VERIFIED |
 
 ---
 

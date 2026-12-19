@@ -12,75 +12,91 @@ checklist.
 
 ## [Unreleased]
 
-### 2026-12-20 — feat/escrow-partial-settlement
+### 2026-12-19 — ci/widget-build-sri-verification
 
 **Changes:**
-- `contracts/escrow/src/lib.rs`: `EscrowRecord` gained a `remaining: i128`
-  field initialised to the deposited amount. `release(order_id, amount)` and
-  `refund(order_id, caller, amount)` now take an explicit settlement amount that
-  must satisfy `0 < amount <= remaining`; `amount == 0`/negative and
-  `amount > remaining` fail with the existing `InvalidAmount` (code 8) — the
-  error table is unchanged, and full settlement is requested by passing the
-  exact remaining value. A valid call transfers exactly `amount`, decrements
-  `remaining`, and keeps the status `Held` while `remaining > 0`; the first
-  operation that empties the balance writes the terminal status
-  (`Released`/`Refunded`) before the token transfer, preserving the
-  checks-effects-interactions ordering. `get_escrow` returns the new field
-  unchanged in shape otherwise, `extend_escrow_ttl` is untouched, and the
-  `Released`/`Refunded` events additionally carry `transferred` (the amount
-  moved by that call) and `remaining` (the post-operation balance) alongside
-  their existing fields.
-- `packages/server/src/escrow-session.ts`: `EscrowRecord` gained
-  `remaining: bigint` (the decoder rejects a record without it);
-  `EscrowCheckoutSession` gained `remainingAmount: string`;
-  `buildReleaseXdr`/`buildRefundXdr` (and the scripts/tests-only
-  `release`/`refund` invoke helpers) take an `amount: bigint` argument encoded
-  as the trailing i128 contract argument.
-- `packages/server/src/escrow-router.ts`: `/release` and `/refund` (and their
-  `/submit` counterparts) accept an optional `amount` string validated exactly
-  like the deposit amount — positive integer string — and additionally
-  `<= session.remainingAmount`; omitting it settles the full remaining amount.
-  The release/refund XDR validators now require the amount argument to equal
-  the requested amount exactly and never exceed the session's remaining amount,
-  and reject legacy no-amount argument shapes. Post-confirmation, the handlers
-  read the on-chain record: a partial settlement keeps the session `deposited`
-  with `remainingAmount` updated from the on-chain `remaining`, and the
-  terminal statuses (`fulfilled`/`refunded`) are mapped only when the record
-  reports `Released`/`Refunded`. Deposit confirmation also seeds
-  `remainingAmount` from the record. Error responses keep the repo's current
-  `{ error }` shape (the error-envelope issue had not landed when this branch
-  was cut).
-- Tests: Rust suites cover partial-release-then-final-release, partial
-  merchant refund followed by payer-after-timeout refund of the remainder,
-  `amount > remaining` and `amount == 0` rejections (code 8), event
-  `transferred`/`remaining` payloads, and `get_escrow` reporting a decreasing
-  `remaining`. Server suites cover omitted amount (full settlement), valid
-  partial amounts (session `remainingAmount` decremented, status still
-  `deposited`), final partial operations (terminal status), amounts above the
-  remaining balance (400), non-integer amounts (400), and XDR validators
-  rejecting tampered or missing amount arguments.
-- Docs: README escrow trust/API sections, SECURITY.md contract-guarantee and
-  threat-model sections, ARCHITECTURE.md escrow state-machine/data-flow arg
-  lists, `contracts/escrow/README.md` functions/events/state-machine sections,
-  and `docs/claims-audit.md` VERIFIED rows updated for partial settlement; the
-  README roadmap row moved to shipped wording. Four pre-existing widget rows
-  (`apiFetch` non-JSON error bodies and the `startPolling` failure budget) were
-  marked VERIFIED against test titles that do not exist anywhere in the repo —
-  they are now REWORDED as implementation-reviewed so `scripts/check_claims.sh`
-  passes; adding the missing widget tests belongs to the widget coverage issue.
+- `.github/workflows/ci.yml`: a `Build` step running `npm run build` was added
+  immediately after the `Test` (coverage) step, followed by a
+  `Verify widget SRI manifest` step running `npm run verify:sri`. The existing
+  claims-audit and coverage-upload steps are unchanged. CI now exercises the
+  widget's esbuild IIFE bundle, the SRI manifest emission, the postbuild copy of
+  the bundle into `packages/demo/public/`, and the demo server's compile-to-dist
+  path used by `render.yaml`'s start command on every push/PR the workflow
+  already covers.
+- `scripts/verify_widget_sri.js` (new, dependency-free Node script): reads
+  `packages/widget/dist/stellarflow-widget.js` and its
+  `stellarflow-widget.manifest.json`, recomputes the sha384 base64 digest and
+  the byte length of the bundle, and fails when either differs from the
+  manifest's `sri`/`size` values. It also requires
+  `packages/demo/public/stellarflow-widget.js` — the postbuild copy — to be
+  byte-identical to the dist bundle. Every failure prints the computed and the
+  expected values with an actionable rebuild hint; success prints a one-line OK
+  summary.
+- root `package.json`: new `verify:sri` script
+  (`node scripts/verify_widget_sri.js`), wired into the new CI step.
+- `CONTRIBUTING.md`: the PR checklist now requires `npm run build` and
+  `npm run verify:sri` for changes under `packages/widget/src/` (or its build
+  config), and documents that changing widget source requires rebuilding so the
+  demo page's pinned `integrity` attribute and the manifest stay in sync — the
+  pin in `packages/demo/public/index.html` must be refreshed manually from
+  `packages/widget/dist/stellarflow-widget.manifest.json`; nothing rewrites the
+  page automatically.
+- `packages/demo/public/index.html`: the pinned `integrity` attribute for
+  `/stellarflow-widget.js` was refreshed manually from the current manifest
+  (`sha384-54fusEQns1qj6MgB9QmZZG5/31wmgxciEmE9dd6qBk1Mchyzl4w3/a6N01b5ioBl`).
+  It had drifted on `main` (the page still pinned
+  `sha384-mDQS31/t1p7IYVkAQ1aBKZR3XMV74zpfOmohsSMLyI777LEvTabXtyOd8GUyLxHl`),
+  which a browser would treat as a corrupted script under SRI — exactly the
+  drift class this CI step now makes visible.
+- `docs/claims-audit.md`: REWORDED structural row for the build + SRI
+  verification steps and script.
+- `packages/widget/src/__tests__/widget.test.js`: the four widget tests that
+  `docs/claims-audit.md` already referenced but that were missing from the
+  suite (the `apiFetch` non-JSON error-body test and the three `startPolling`
+  failure-budget tests) are restored so `bash scripts/check_claims.sh` passes —
+  it was failing on `main` because those VERIFIED rows named tests that no longer
+  existed after earlier merges. Widget source is untouched on this branch.
 
-**Why:** escrow was all-or-nothing — `release` always transferred the full
-deposit and `refund` always returned everything, which forced merchants into
-full-refund-or-nothing decisions for partially fulfilled orders and left the
-server with no amount argument to validate on the release/refund paths.
+**Why:** the CI workflow ran lint, typecheck, tests with coverage, and the
+claims audit, but never `npm run build`. The production build is the only step
+that exercises the widget's bundling and the demo server's compile-to-dist
+path, so a dependency or bundling regression could merge while every CI check
+was green, and the shipped SRI manifest could drift from the actual bundle
+bytes — with no automated check recomputing the digest or comparing the demo
+public copy.
 
-**Limits (storage layout):** adding `remaining` to `EscrowRecord` changes the
-contract's persistent storage layout for the escrow entry. No mainnet
-deployment of this contract exists, so there are no on-chain records to
-migrate; any testnet instances built from the previous layout must be
-redeployed (their old entries decode incorrectly and will surface as
-simulation/decode failures, not silent corruption). Error codes 1–10, the
-deposit-time validation, the auth model, and the timeout rules are unchanged.
+**Tests:**
+- `npm run build` — all workspace builds succeed; the widget build prints
+  `Size: 242.9 kB` / `SRI: sha384-54fusEQns1qj6MgB9QmZZG5/31wmgxciEmE9dd6qBk1Mchyzl4w3/a6N01b5ioBl`
+  and the postbuild hook copies the bundle into `packages/demo/public/`.
+- `cd packages/widget && npx jest` — 19 passed, 19 total (15 pre-existing tests
+  plus the 4 restored apiFetch/polling-budget tests).
+- `node scripts/verify_widget_sri.js` (clean run) — exit 0:
+  `verify:sri OK — packages/widget/dist/stellarflow-widget.js (248707 bytes, sha384-54fusEQns1qj6MgB9QmZZG5/31wmgxciEmE9dd6qBk1Mchyzl4w3/a6N01b5ioBl); manifest and packages/demo/public/stellarflow-widget.js copy match.`
+- Deliberate one-byte manifest tamper (flipping the last base64 character of
+  the manifest's `sri`) — exit 1:
+  `verify:sri FAILED: bundle digest does not match the manifest.` /
+  `expected (manifest): sha384-…b5ioBA` / `computed (bundle):   sha384-…b5ioBl` /
+  `rebuild with \`npm run build\` so the manifest tracks the bundle bytes.`
+- Deliberate one-byte tamper of the dist bundle — exit 1 with the same
+  expected/computed digest diff plus the demo-copy mismatch
+  (`demo copy: … sha384-yyDV+fbt…` vs `dist bundle: … sha384-54fusEQns1qj…`),
+  proving both failure classes print computed and expected values.
+- Deliberate one-byte tamper of `packages/demo/public/stellarflow-widget.js`
+  alone — exit 1:
+  `verify:sri FAILED: demo public copy is not byte-identical to the dist bundle.`
+  with both SRIs printed.
+- After rebuilding (`npm run build --workspace @stellarflow/widget`) the script
+  returns to exit 0.
+- `npm run lint`, `npm run typecheck`, `npm test` — clean / clean / green.
+- `bash scripts/check_claims.sh` — all rows checked, all OK.
+
+**Limits:** the verification runs after a build inside CI; it cannot catch a
+stale `integrity` pin in `packages/demo/public/index.html` (that refresh stays
+manual and is documented in CONTRIBUTING.md — the script deliberately does not
+parse the HTML page), nor does it validate that the bundle behaves correctly in
+a browser. Automatically rewriting the demo page's integrity attribute remains
+out of scope, as does publishing artefacts to a CDN.
 
 ### 2026-12-19 — chore/demo-escrow-startup-validation
 

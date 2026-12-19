@@ -147,7 +147,7 @@ const STYLES = `
     text-align: center;
   }
   .sf-amount-crypto { font-size: 28px; font-weight: 700; color: #1a1a2e; }
-  .sf-amount-fiat { font-size: 13px; color: #888; margin-top: 2px; }
+  .sf-amount-fiat { font-size: 13px; color: #5f6771; margin-top: 2px; }
 
   .sf-expires { font-size: 12px; color: #f0803c; text-align: center; margin-bottom: 16px; }
 
@@ -164,7 +164,7 @@ const STYLES = `
     border: none;
     font-size: 13px;
     font-weight: 600;
-    color: #888;
+    color: #5f6771;
     cursor: pointer;
     border-bottom: 2px solid transparent;
     margin-bottom: -2px;
@@ -183,7 +183,7 @@ const STYLES = `
     border: 4px solid #f0f0f0;
     border-radius: 8px;
   }
-  .sf-qr-label { font-size: 12px; color: #888; margin-top: 8px; }
+  .sf-qr-label { font-size: 12px; color: #5f6771; margin-top: 8px; }
 
   .sf-deeplink {
     display: block;
@@ -254,7 +254,7 @@ const STYLES = `
   .sf-pay-btn:hover { background: #16213e; }
   .sf-pay-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 
-  .sf-pay-hint { font-size: 12px; color: #888; text-align: center; }
+  .sf-pay-hint { font-size: 12px; color: #5f6771; text-align: center; }
 
   .sf-status {
     text-align: center;
@@ -273,7 +273,7 @@ const STYLES = `
 
   .sf-error { text-align: center; padding: 20px; color: #991b1b; background: #fee2e2; border-radius: 8px; font-size: 14px; }
 
-  .sf-loader { text-align: center; padding: 40px; color: #888; font-size: 14px; }
+  .sf-loader { text-align: center; padding: 40px; color: #5f6771; font-size: 14px; }
   @keyframes sf-spin { to { transform: rotate(360deg); } }
   .sf-spinner {
     display: inline-block;
@@ -451,12 +451,14 @@ class StellarFlowWidget {
 
       <div class="sf-expires" id="sf-expiry-${orderId}">${formatExpiry(quote.expiresAt)}</div>
 
-      <div class="sf-tabs">
-        <button class="sf-tab active" data-tab="wallet">🔌 Connect Wallet</button>
-        <button class="sf-tab" data-tab="qr">📱 QR / Deep Link</button>
+      <div class="sf-tabs" role="tablist" aria-label="Payment method">
+        <button class="sf-tab active" role="tab" id="sf-tab-btn-wallet-${orderId}" data-tab="wallet"
+          aria-selected="true" aria-controls="sf-tab-wallet-${orderId}">🔌 Connect Wallet</button>
+        <button class="sf-tab" role="tab" id="sf-tab-btn-qr-${orderId}" data-tab="qr" tabindex="-1"
+          aria-selected="false" aria-controls="sf-tab-qr-${orderId}">📱 QR / Deep Link</button>
       </div>
 
-      <div class="sf-tab-panel active" id="sf-tab-wallet-${orderId}">
+      <div class="sf-tab-panel active" role="tabpanel" id="sf-tab-wallet-${orderId}" aria-labelledby="sf-tab-btn-wallet-${orderId}">
         <div class="sf-wallet-section">
           <div class="sf-wallet-indicator">
             <p class="sf-wallet-intro">Connect your Stellar wallet to pay directly in this page. Supports Freighter, Lobstr, xBull, Albedo, Hana and more.</p>
@@ -469,7 +471,7 @@ class StellarFlowWidget {
         </div>
       </div>
 
-      <div class="sf-tab-panel" id="sf-tab-qr-${orderId}">
+      <div class="sf-tab-panel" role="tabpanel" id="sf-tab-qr-${orderId}" aria-labelledby="sf-tab-btn-qr-${orderId}">
         <div class="sf-qr-wrap">
           <img src="${payment.qrDataUrl}" alt="Stellar payment QR code" />
           <div class="sf-qr-label">Scan with any SEP-0007 wallet</div>
@@ -490,17 +492,10 @@ class StellarFlowWidget {
       StellarWalletsKit.createButton(kitBtnSlot);
     }
 
-    // Wire tab switching
-    this.modal.querySelectorAll('.sf-tab').forEach((tab) => {
-      tab.addEventListener('click', () => {
-        this.activeTab = tab.dataset.tab;
-        this.modal.querySelectorAll('.sf-tab').forEach(t => t.classList.remove('active'));
-        this.modal.querySelectorAll('.sf-tab-panel').forEach(p => p.classList.remove('active'));
-        tab.classList.add('active');
-        const panel = this.modal.querySelector(`#sf-tab-${tab.dataset.tab}-${orderId}`);
-        if (panel) panel.classList.add('active');
-      });
-    });
+    // Wire tab semantics: click selection plus arrow-key navigation inside the
+    // tablist (Left/Right move between the two tabs and wrap around). Selection
+    // is kept in sync across the active class, aria-selected, and tabindex.
+    this.wireTabs(orderId);
 
     // Wire the Pay button
     const payBtn = document.getElementById(`sf-pay-btn-${orderId}`);
@@ -510,6 +505,51 @@ class StellarFlowWidget {
 
     // Restore current kit state
     this.updateWalletIndicator(connectedAddress);
+  }
+
+  // ─── Tab semantics (ARIA tablist/tab/tabpanel) ─────────────────────────────
+
+  /**
+   * Wire the modal's two-tab strip as an ARIA tabbed interface:
+   *   - role="tablist" on the container, role="tab" on each button,
+   *     role="tabpanel" + aria-labelledby on each panel (markup side).
+   *   - aria-selected and tabindex track the active tab.
+   *   - ArrowLeft/ArrowRight inside the tablist move selection (with wrap).
+   * The visual model (active class + hidden panels) is unchanged.
+   */
+  wireTabs(orderId) {
+    const tabs = Array.from(this.modal.querySelectorAll('.sf-tab'));
+
+    const selectTab = (tab) => {
+      this.activeTab = tab.dataset.tab;
+      tabs.forEach((t) => {
+        const active = t === tab;
+        t.classList.toggle('active', active);
+        t.setAttribute('aria-selected', active ? 'true' : 'false');
+        t.tabIndex = active ? 0 : -1;
+      });
+      this.modal.querySelectorAll('.sf-tab-panel').forEach((p) => p.classList.remove('active'));
+      const panel = this.modal.querySelector(`#sf-tab-${tab.dataset.tab}-${orderId}`);
+      if (panel) panel.classList.add('active');
+    };
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => selectTab(tab));
+    });
+
+    const tablist = this.modal.querySelector('.sf-tabs');
+    if (!tablist) return;
+    tablist.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      const currentIndex = Math.max(0, tabs.findIndex((t) => t.classList.contains('active')));
+      const delta = e.key === 'ArrowRight' ? 1 : -1;
+      const next = tabs[(currentIndex + delta + tabs.length) % tabs.length];
+      if (next) {
+        selectTab(next);
+        next.focus();
+      }
+    });
   }
 
   // ─── In-browser payment flow ─────────────────────────────────────────────
@@ -764,6 +804,54 @@ class StellarFlowWidget {
 
 // ─── Stellar logo icon ────────────────────────────────────────────────────────
 
+// ─── Init-time container validation ──────────────────────────────────────────
+
+/**
+ * Assets the widget may request a quote for. Case-sensitive on purpose: the
+ * checkout server validates `assetCode` against exactly these two values, so
+ * a typo like data-asset="xlm" would otherwise surface only after a customer
+ * clicks the button, as a server-side 400 inside the modal.
+ */
+const SUPPORTED_ASSETS = ['XLM', 'USDC'];
+
+/**
+ * Render a disabled placeholder button into a container whose configuration
+ * failed init-time validation. The placeholder keeps the widget's layout
+ * stable (same .sf-btn styling, including the existing :disabled rules) and
+ * explains the offending attribute through `title` so merchants can diagnose
+ * a misconfigured embed without opening the modal or the network tab.
+ */
+function renderDisabledPlaceholder(el, attribute, value) {
+  el.innerHTML = '';
+  const btn = document.createElement('button');
+  btn.className = 'sf-btn';
+  btn.disabled = true;
+  btn.setAttribute('aria-disabled', 'true');
+  btn.title = `StellarFlow checkout unavailable: ${attribute}="${value}" is invalid`;
+  btn.textContent = 'Pay with Stellar';
+  el.appendChild(btn);
+}
+
+/**
+ * data-fiat-amount must parse (via Number) to a finite value greater than 0.
+ * Missing, empty, zero, non-numeric, and locale-formatted values ("9,99")
+ * all fail this check and render the disabled placeholder.
+ */
+function isValidFiatAmount(raw) {
+  const parsed = Number(raw);
+  return raw !== undefined && raw !== '' && Number.isFinite(parsed) && parsed > 0;
+}
+
+/**
+ * data-asset is optional (default XLM) but, when present, must be exactly
+ * 'XLM' or 'USDC' — the values the checkout server accepts.
+ */
+function isValidAsset(raw) {
+  return raw === undefined || raw === '' || SUPPORTED_ASSETS.includes(raw);
+}
+
+// ─── Stellar logo icon ────────────────────────────────────────────────────────
+
 const STELLAR_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
   <path d="M21.41 8.65l-.021.01L3.64 16.36l-.48-1.04 17.75-8.02c-.67-2.98-3.33-5.19-6.51-5.19-3.67 0-6.65 2.98-6.65 6.65 0 1.38.42 2.66 1.14 3.72L7.44 13.5C6.54 12.14 6 10.51 6 8.76 6 4.22 9.69.53 14.23.53c3.87 0 7.15 2.55 8.26 6.06l.01.03-1.09.03zM2.59 15.35l.02-.01 17.75-8.02.48 1.04L3.09 16.38c.67 2.98 3.33 5.19 6.51 5.19 3.67 0 6.65-2.98 6.65-6.65 0-1.38-.42-2.66-1.14-3.72l1.44-.02c.9 1.37 1.43 3 1.43 4.74 0 4.54-3.69 8.23-8.23 8.23-3.87 0-7.15-2.55-8.26-6.06l-.01-.03 1.09-.71z"/>
 </svg>`;
@@ -776,8 +864,9 @@ const STELLAR_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" fill="curr
  */
 function init(selector) {
   injectStyles();
-  const containers = document.querySelectorAll(selector || '[data-stellarflow]');
-  containers.forEach((el) => {
+  const usedSelector = selector || '[data-stellarflow]';
+  const containers = document.querySelectorAll(usedSelector);
+  containers.forEach((el, index) => {
     const config = {
       apiUrl: (el.dataset.apiUrl || '').replace(/\/$/, ''),
       fiatAmount: el.dataset.fiatAmount || '0',
@@ -786,6 +875,25 @@ function init(selector) {
     };
     if (!config.apiUrl) {
       console.error('[StellarFlow] data-api-url is required on', el);
+      return;
+    }
+    // Validate the remaining attributes at init time so a misconfigured embed
+    // surfaces immediately, in the merchant's console, instead of as a
+    // server-side 400 inside the checkout modal after a customer clicks.
+    if (!isValidFiatAmount(el.dataset.fiatAmount)) {
+      console.error(
+        `[StellarFlow] container ${index} (selector "${usedSelector}"): ` +
+        `data-fiat-amount="${el.dataset.fiatAmount ?? ''}" must parse to a finite number greater than 0`
+      );
+      renderDisabledPlaceholder(el, 'data-fiat-amount', el.dataset.fiatAmount ?? '');
+      return;
+    }
+    if (!isValidAsset(el.dataset.asset)) {
+      console.error(
+        `[StellarFlow] container ${index} (selector "${usedSelector}"): ` +
+        `data-asset="${el.dataset.asset ?? ''}" must be exactly "XLM" or "USDC"`
+      );
+      renderDisabledPlaceholder(el, 'data-asset', el.dataset.asset ?? '');
       return;
     }
     const widget = new StellarFlowWidget(el, config);
