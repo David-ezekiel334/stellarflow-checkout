@@ -12,6 +12,24 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-19 — test/horizon-reconnect-stored-cursor
+
+**Changes:**
+- `packages/core/src/__tests__/horizon-listener-integration.test.ts`: new test
+  `onerror handler resumes from stored cursor on reconnect, not opts.cursor`.
+  It pre-populates an `InMemoryCursorStore` with `pt-reconnect-100`, starts a
+  listener configured with `cursor: 'now'` and a 1 ms reconnect delay, fires
+  `onerror` through the stream mock, waits for the reconnect timer, and then
+  asserts that exactly two streams were opened and that every
+  `payments().cursor()` call positioned the stream on `pt-reconnect-100` —
+  never on `now`. The listener source is unchanged.
+
+**Why:** the reconnect path in `horizon-listener.ts` reloads the last saved
+cursor before re-subscribing precisely so payments that arrived during a
+disconnect window are not silently skipped, but no test pinned that behaviour:
+a regression that rewound the reconnect to `opts.cursor` ('now') would have
+passed the existing suite while losing payments in production.
+
 ### 2026-12-18 — feat/checkout-session-token
 
 **Changes:**

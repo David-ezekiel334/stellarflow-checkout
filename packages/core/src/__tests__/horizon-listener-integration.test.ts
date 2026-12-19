@@ -9,6 +9,7 @@
  *   - start() loads the cursor from the store before opening the SSE stream
  *   - start() falls back to opts.cursor ('now') when store has no saved cursor
  *   - start() resumes from saved cursor on restart
+ *   - onerror reconnect resumes from the stored cursor, not opts.cursor
  *   - stop() prevents further event processing
  *   - The stream onmessage handler saves the paging_token to the cursor store
  *   - The stream onmessage handler fires onPayment for valid payment records
@@ -437,5 +438,43 @@ describe('HorizonPaymentListener — onerror handler', () => {
     onerror!(new Error('SSE error after stop'));
 
     expect(errors).toHaveLength(0);
+  });
+
+  it('onerror handler resumes from stored cursor on reconnect, not opts.cursor', async () => {
+    // Pre-populate the store as though payments were processed before the
+    // disconnect: the reconnect must resume from this paging token rather than
+    // rewinding to opts.cursor ('now'), which would silently skip every
+    // payment that landed during the outage window.
+    const store = new InMemoryCursorStore();
+    await store.save('pt-reconnect-100');
+
+    const listener = new HorizonPaymentListener(MERCHANT, {
+      network: 'testnet',
+      cursor: 'now',
+      cursorStore: store,
+      reconnectBaseMs: 1,
+      reconnectMaxMs: 1,
+    });
+
+    await listener.start(jest.fn(), jest.fn());
+
+    // First stream open — from the stored cursor, since start() restores it too.
+    expect(serverFactory.current.mockPaymentsBuilder.stream).toHaveBeenCalledTimes(1);
+
+    const { onerror } = serverFactory.current.getLastStreamOpts();
+    onerror!(new Error('SSE disconnected'));
+
+    // Cursor load + 1 ms reconnect delay: let both settle with real timers.
+    await new Promise((r) => setTimeout(r, 25));
+
+    // The reconnect opened a second stream, and every stream open — the
+    // initial one and the reconnect — was positioned on the stored cursor.
+    expect(serverFactory.current.mockPaymentsBuilder.stream).toHaveBeenCalledTimes(2);
+    const cursorArgs = serverFactory.current.mockPaymentsBuilder.cursor.mock.calls.map((c) => c[0]);
+    expect(cursorArgs).toHaveLength(2);
+    expect(cursorArgs.every((c) => c === 'pt-reconnect-100')).toBe(true);
+    expect(cursorArgs).not.toContain('now');
+
+    listener.stop();
   });
 });
