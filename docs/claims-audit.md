@@ -255,6 +255,15 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 
 ---
 
+## docs/api.md
+
+| Claim | Source § section | Implementing function/file | Test name | Status |
+|-------|-----------------|---------------------------|-----------|--------|
+| Every route in docs/api.md matches a registered Express route (drift guard) | docs/api.md (all sections) | `packages/server/src/checkout-router.ts`, `packages/server/src/escrow-router.ts` | `the documented and registered route sets are identical` | VERIFIED |
+
+---
+
+
 
 
 1. **Rate limiting and CORS** are configured in the demo server (`packages/demo/src/server.ts`) which is not under Jest. The claims in README.md and SECURITY.md say "as configured in `packages/demo/src/server.ts`" rather than asserting a testable guarantee, and note that production deployments may differ.

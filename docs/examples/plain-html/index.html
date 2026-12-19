@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StellarFlow — Plain HTML Example</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+    h1   { font-size: 1.4rem; }
+    #event-log { list-style: none; padding: 0; }
+    #event-log li { margin: 0.4rem 0; padding: 0.5rem 0.75rem; border-radius: 4px; font-size: 0.9rem; font-family: monospace; }
+    .log-paid   { background: #d4edda; color: #155724; }
+    .log-review { background: #fff3cd; color: #856404; }
+    .log-error  { background: #f8d7da; color: #721c24; }
+  </style>
+</head>
+<body>
+  <h1>StellarFlow Checkout — Plain HTML Example</h1>
+  <p>
+    Click the button below (rendered by the widget) to open the Stellar payment
+    dialog. See <code>README.md</code> in this folder for testnet setup.
+  </p>
+
+  <!--
+    Widget script tag with Subresource Integrity (SRI).
+
+    The integrity value below is a placeholder.  To obtain the real hash:
+      1. Build the widget:  npm run build  (from the repo root)
+      2. Read the hash from packages/widget/dist/stellarflow-widget.manifest.json
+         (the "sri" field contains the sha384-... value)
+      3. Replace sha384-PLACEHOLDER below with that value.
+
+    See SECURITY.md → "Subresource Integrity" for the openssl one-liner.
+  -->
+  <script
+    src="stellarflow-widget.js"
+    integrity="sha384-PLACEHOLDER"
+    crossorigin="anonymous"
+  ></script>
+
+  <!--
+    Widget container.
+
+    data-api-url   — Base URL of a running @stellarflow/server instance.
+                     Replace with http://localhost:3000 when running the demo
+                     server locally (see README.md).
+    data-fiat-amount — USD price the customer will pay.
+    data-asset     — Asset to request: XLM or USDC.
+    data-label     — Optional human-readable order description shown in wallets.
+  -->
+  <div
+    data-stellarflow
+    data-api-url="https://YOUR-TESTNET-SERVER.example.com"
+    data-fiat-amount="9.99"
+    data-asset="XLM"
+    data-label="Digital Download — Example Item"
+  ></div>
+
+  <h2>Payment events</h2>
+  <ul id="event-log">
+    <li><em>Events will appear here after the widget fires them.</em></li>
+  </ul>
+
+  <script>
+    // Initialise the widget after the DOM is ready.
+    StellarFlow.init();
+
+    const log = document.getElementById('event-log');
+
+    function appendEvent(cssClass, label, detail) {
+      // Remove the placeholder item on the first real event.
+      const placeholder = log.querySelector('li > em');
+      if (placeholder) placeholder.closest('li').remove();
+
+      const li = document.createElement('li');
+      li.className = cssClass;
+      li.textContent = label + ': ' + JSON.stringify(detail);
+      log.appendChild(li);
+    }
+
+    // stellarflow:paid — the on-chain payment confirmed and the session is paid.
+    // Fulfil the order using e.detail.orderId.
+    document.addEventListener('stellarflow:paid', function (e) {
+      appendEvent('log-paid', 'stellarflow:paid', e.detail);
+    });
+
+    // stellarflow:review — payment landed but needs manual review (underpayment,
+    // wrong asset, etc.).  Flag the order using e.detail.orderId and e.detail.status.
+    document.addEventListener('stellarflow:review', function (e) {
+      appendEvent('log-review', 'stellarflow:review', e.detail);
+    });
+
+    // stellarflow:error — a network or server error occurred.
+    // The widget has already shown the user an error state; log here for
+    // diagnostics.
+    document.addEventListener('stellarflow:error', function (e) {
+      appendEvent('log-error', 'stellarflow:error', e.detail);
+    });
+  </script>
+</body>
+</html>
