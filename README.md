@@ -9,6 +9,26 @@ Lets merchants accept USDC and XLM with Stellar's ~5 second finality and low net
  
 ---
 
+## Troubleshooting
+
+If you hit a 503 on escrow routes, a `POLL_TIMEOUT`, a widget error modal, CORS
+failures, missed payments after downtime, rate limiting, or a startup exit on
+`MERCHANT_ADDRESS`, see **[docs/troubleshooting.md](docs/troubleshooting.md)**
+for a step-by-step guide covering ten common failure modes.
+
+---
+
+## Examples
+
+Ready-to-run examples are in [`docs/examples/`](docs/examples/):
+
+| Example | Description |
+|---------|-------------|
+| [`docs/examples/plain-html/`](docs/examples/plain-html/) | Drop-in HTML page — embed the widget with one `<script>` tag and no build tooling |
+| [`docs/examples/server-side/`](docs/examples/server-side/) | Compilable TypeScript wiring for SQLite stores, the Horizon listener, and HTTP webhooks |
+
+---
+
 ## Two checkout modes: Classic Horizon and Soroban Escrow
 
 StellarFlow supports two independent checkout modes. They can run on the same server simultaneously.
