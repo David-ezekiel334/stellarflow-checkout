@@ -12,6 +12,61 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-19 — a11y/widget-tablist-contrast
+
+**Changes:**
+- `packages/widget/src/widget.js` (markup in `renderPaymentUI` + new
+  `wireTabs(orderId)` method): the modal's tab strip is now an ARIA tabbed
+  interface without any visual redesign. The `.sf-tabs` container gets
+  `role="tablist"` with an `aria-label`; each tab button gets `role="tab"`, a
+  stable id (`sf-tab-btn-wallet-<orderId>` / `sf-tab-btn-qr-<orderId>`,
+  reusing the existing orderId-embedded id scheme), `aria-controls` pointing at
+  its panel, and `aria-selected` synced with the active class; each panel gets
+  `role="tabpanel"` and `aria-labelledby` pointing back at its tab.
+  `wireTabs` centralises selection (active class, `aria-selected`, and
+  `tabindex` roving) and adds Left/ArrowLeft and Right/ArrowRight keyboard
+  navigation inside the tablist with wrap-around, moving both selection and
+  document focus. Click behaviour is unchanged.
+- `packages/widget/src/widget.js` (STYLES): the five helper-text rules that used
+  grey `#888` — `.sf-amount-fiat`, `.sf-tab` (inactive), `.sf-qr-label`,
+  `.sf-pay-hint`, and `.sf-loader` — now use `#5f6771`, which keeps the visual
+  hierarchy while clearing a 4.5:1 contrast ratio on both the white modal and
+  the `#f8f9fa` amount block. No `#888` remains in the stylesheet.
+- `packages/widget/src/__tests__/widget.test.js`: three new tests assert the
+  tablist/tab/tabpanel roles and id pairing, the aria-selected toggle after a
+  simulated tab click, arrow-key focus/selection movement with wrap-around,
+  and the absence of `#888` (with at least five `#5f6771` occurrences) in the
+  injected stylesheet. Four widget tests that `docs/claims-audit.md` already
+  referenced but that were missing from the suite (the `apiFetch` non-JSON
+  error-body test and the three `startPolling` failure-budget tests) are
+  restored so `bash scripts/check_claims.sh` passes — it was failing on `main`
+  because those VERIFIED rows named tests that no longer existed.
+- `docs/claims-audit.md`: three VERIFIED rows naming the new tab-semantics and
+  contrast tests.
+
+**Why:** the tab strip was two plain buttons toggled by class only — no
+`role="tablist"`, no `role="tab"`/`aria-selected`, no `aria-controls`/
+`aria-labelledby` pairing, and no arrow-key navigation — so screen readers did
+not announce the widget as a tabbed interface and keyboard users could only
+reach the second tab by tabbing past the whole panel. Separately, five
+helper-text rules used `#888` on white or `#f8f9fa` backgrounds, roughly a
+3.5:1 contrast ratio, below the 4.5:1 minimum the repository's demo page and
+accessibility annotations otherwise aim for.
+
+**Tests:**
+- `cd packages/widget && npx jest` — 22 passed, 22 total (3 new tab-semantics/
+  contrast tests plus the 4 restored apiFetch/polling-budget tests; the
+  pre-existing keyboard/focus-trap and aria-live tests pass unchanged).
+- `npm run lint` — clean.
+- `npm run typecheck` — clean.
+- `npm test` — full monorepo suite green.
+- `bash scripts/check_claims.sh` — all rows checked, all OK.
+
+**Limits:** jsdom asserts roles, relationships, focus movement, and stylesheet
+text; it cannot measure a rendered contrast ratio or exercise a real screen
+reader / browser paint pipeline. The demo page's own contrast (a separate
+styling surface) and any broader WCAG audit are out of scope.
+
 ### 2026-12-19 — chore/demo-escrow-startup-validation
 
 **Changes:**

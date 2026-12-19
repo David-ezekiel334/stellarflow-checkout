@@ -147,7 +147,7 @@ const STYLES = `
     text-align: center;
   }
   .sf-amount-crypto { font-size: 28px; font-weight: 700; color: #1a1a2e; }
-  .sf-amount-fiat { font-size: 13px; color: #888; margin-top: 2px; }
+  .sf-amount-fiat { font-size: 13px; color: #5f6771; margin-top: 2px; }
 
   .sf-expires { font-size: 12px; color: #f0803c; text-align: center; margin-bottom: 16px; }
 
@@ -164,7 +164,7 @@ const STYLES = `
     border: none;
     font-size: 13px;
     font-weight: 600;
-    color: #888;
+    color: #5f6771;
     cursor: pointer;
     border-bottom: 2px solid transparent;
     margin-bottom: -2px;
@@ -183,7 +183,7 @@ const STYLES = `
     border: 4px solid #f0f0f0;
     border-radius: 8px;
   }
-  .sf-qr-label { font-size: 12px; color: #888; margin-top: 8px; }
+  .sf-qr-label { font-size: 12px; color: #5f6771; margin-top: 8px; }
 
   .sf-deeplink {
     display: block;
@@ -254,7 +254,7 @@ const STYLES = `
   .sf-pay-btn:hover { background: #16213e; }
   .sf-pay-btn:disabled { opacity: 0.6; cursor: not-allowed; }
 
-  .sf-pay-hint { font-size: 12px; color: #888; text-align: center; }
+  .sf-pay-hint { font-size: 12px; color: #5f6771; text-align: center; }
 
   .sf-status {
     text-align: center;
@@ -273,7 +273,7 @@ const STYLES = `
 
   .sf-error { text-align: center; padding: 20px; color: #991b1b; background: #fee2e2; border-radius: 8px; font-size: 14px; }
 
-  .sf-loader { text-align: center; padding: 40px; color: #888; font-size: 14px; }
+  .sf-loader { text-align: center; padding: 40px; color: #5f6771; font-size: 14px; }
   @keyframes sf-spin { to { transform: rotate(360deg); } }
   .sf-spinner {
     display: inline-block;
@@ -451,12 +451,14 @@ class StellarFlowWidget {
 
       <div class="sf-expires" id="sf-expiry-${orderId}">${formatExpiry(quote.expiresAt)}</div>
 
-      <div class="sf-tabs">
-        <button class="sf-tab active" data-tab="wallet">🔌 Connect Wallet</button>
-        <button class="sf-tab" data-tab="qr">📱 QR / Deep Link</button>
+      <div class="sf-tabs" role="tablist" aria-label="Payment method">
+        <button class="sf-tab active" role="tab" id="sf-tab-btn-wallet-${orderId}" data-tab="wallet"
+          aria-selected="true" aria-controls="sf-tab-wallet-${orderId}">🔌 Connect Wallet</button>
+        <button class="sf-tab" role="tab" id="sf-tab-btn-qr-${orderId}" data-tab="qr" tabindex="-1"
+          aria-selected="false" aria-controls="sf-tab-qr-${orderId}">📱 QR / Deep Link</button>
       </div>
 
-      <div class="sf-tab-panel active" id="sf-tab-wallet-${orderId}">
+      <div class="sf-tab-panel active" role="tabpanel" id="sf-tab-wallet-${orderId}" aria-labelledby="sf-tab-btn-wallet-${orderId}">
         <div class="sf-wallet-section">
           <div class="sf-wallet-indicator">
             <p class="sf-wallet-intro">Connect your Stellar wallet to pay directly in this page. Supports Freighter, Lobstr, xBull, Albedo, Hana and more.</p>
@@ -469,7 +471,7 @@ class StellarFlowWidget {
         </div>
       </div>
 
-      <div class="sf-tab-panel" id="sf-tab-qr-${orderId}">
+      <div class="sf-tab-panel" role="tabpanel" id="sf-tab-qr-${orderId}" aria-labelledby="sf-tab-btn-qr-${orderId}">
         <div class="sf-qr-wrap">
           <img src="${payment.qrDataUrl}" alt="Stellar payment QR code" />
           <div class="sf-qr-label">Scan with any SEP-0007 wallet</div>
@@ -490,17 +492,10 @@ class StellarFlowWidget {
       StellarWalletsKit.createButton(kitBtnSlot);
     }
 
-    // Wire tab switching
-    this.modal.querySelectorAll('.sf-tab').forEach((tab) => {
-      tab.addEventListener('click', () => {
-        this.activeTab = tab.dataset.tab;
-        this.modal.querySelectorAll('.sf-tab').forEach(t => t.classList.remove('active'));
-        this.modal.querySelectorAll('.sf-tab-panel').forEach(p => p.classList.remove('active'));
-        tab.classList.add('active');
-        const panel = this.modal.querySelector(`#sf-tab-${tab.dataset.tab}-${orderId}`);
-        if (panel) panel.classList.add('active');
-      });
-    });
+    // Wire tab semantics: click selection plus arrow-key navigation inside the
+    // tablist (Left/Right move between the two tabs and wrap around). Selection
+    // is kept in sync across the active class, aria-selected, and tabindex.
+    this.wireTabs(orderId);
 
     // Wire the Pay button
     const payBtn = document.getElementById(`sf-pay-btn-${orderId}`);
@@ -510,6 +505,51 @@ class StellarFlowWidget {
 
     // Restore current kit state
     this.updateWalletIndicator(connectedAddress);
+  }
+
+  // ─── Tab semantics (ARIA tablist/tab/tabpanel) ─────────────────────────────
+
+  /**
+   * Wire the modal's two-tab strip as an ARIA tabbed interface:
+   *   - role="tablist" on the container, role="tab" on each button,
+   *     role="tabpanel" + aria-labelledby on each panel (markup side).
+   *   - aria-selected and tabindex track the active tab.
+   *   - ArrowLeft/ArrowRight inside the tablist move selection (with wrap).
+   * The visual model (active class + hidden panels) is unchanged.
+   */
+  wireTabs(orderId) {
+    const tabs = Array.from(this.modal.querySelectorAll('.sf-tab'));
+
+    const selectTab = (tab) => {
+      this.activeTab = tab.dataset.tab;
+      tabs.forEach((t) => {
+        const active = t === tab;
+        t.classList.toggle('active', active);
+        t.setAttribute('aria-selected', active ? 'true' : 'false');
+        t.tabIndex = active ? 0 : -1;
+      });
+      this.modal.querySelectorAll('.sf-tab-panel').forEach((p) => p.classList.remove('active'));
+      const panel = this.modal.querySelector(`#sf-tab-${tab.dataset.tab}-${orderId}`);
+      if (panel) panel.classList.add('active');
+    };
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => selectTab(tab));
+    });
+
+    const tablist = this.modal.querySelector('.sf-tabs');
+    if (!tablist) return;
+    tablist.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      const currentIndex = Math.max(0, tabs.findIndex((t) => t.classList.contains('active')));
+      const delta = e.key === 'ArrowRight' ? 1 : -1;
+      const next = tabs[(currentIndex + delta + tabs.length) % tabs.length];
+      if (next) {
+        selectTab(next);
+        next.focus();
+      }
+    });
   }
 
   // ─── In-browser payment flow ─────────────────────────────────────────────

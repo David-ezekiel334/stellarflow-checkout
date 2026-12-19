@@ -209,6 +209,9 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Four consecutive failed status polls keep polling and leave the spinner state intact | widget.js `startPolling` failure budget | `packages/widget/src/widget.js` `startPolling` | `four consecutive failed polls keep polling and leave the spinner state intact` | VERIFIED |
 | The fifth consecutive failed poll stops polling, renders the connection-lost status, and dispatches exactly one error event | widget.js `startPolling` terminal branch | `packages/widget/src/widget.js` `startPolling` | `the fifth consecutive failed poll stops polling, renders the error status, and dispatches exactly one error event` | VERIFIED |
 | A successful poll between failures resets the consecutive-failure counter | widget.js `startPolling` reset on success | `packages/widget/src/widget.js` `startPolling` | `a successful poll between failures resets the consecutive-failure counter` | VERIFIED |
+| The modal tab strip exposes tablist/tab/tabpanel roles with aria-selected toggling on tab click | widget.js `renderPaymentUI` tabs markup + `wireTabs` | `packages/widget/src/widget.js` `wireTabs` | `tabs expose tablist/tab/tabpanel roles with aria-selected toggling on tab click` | VERIFIED |
+| ArrowLeft/ArrowRight inside the tablist move focus and selection between the two tabs, wrapping around | widget.js `wireTabs` keydown handler | `packages/widget/src/widget.js` `wireTabs` | `ArrowRight inside the tablist moves focus and selection to the second tab; ArrowLeft wraps back` | VERIFIED |
+| No #888 remains in the widget stylesheet; the five helper-text rules use #5f6771 | widget.js STYLES helper-text colours | `packages/widget/src/widget.js` `STYLES` | `injected widget stylesheet contains no #888 occurrences and uses #5f6771 for helper text` | VERIFIED |
 
 ---
 
