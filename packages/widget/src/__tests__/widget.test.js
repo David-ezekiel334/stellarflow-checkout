@@ -12,9 +12,11 @@
  *   - StellarFlowWidget dispatches stellarflow:error on API failure
  *   - StellarFlowWidget skips rendering when apiUrl is missing
  *   - StellarFlowWidget.open() is idempotent: concurrent calls create one modal
+ *   - handleInBrowserPay() signs and submits via the mocked wallet kit
  */
 
 import { init, StellarFlowWidget } from '../widget.js';
+import { StellarWalletsKit } from '@creit.tech/stellar-wallets-kit/sdk';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -225,6 +227,228 @@ describe('StellarFlowWidget.render()', () => {
     expect(statusEl.getAttribute('aria-live')).toBe('assertive');
   });
 
+});
+
+// ─── Shared fixtures for the in-browser payment flow ────────────────────────
+
+const NETWORK_INFO = { networkPassphrase: 'Test SDF Network ; September 2015' };
+const CUSTOMER_ADDRESS = 'GCXODJPP4TM7LDWRFHCZFDXBENESJY6FQ6EHZ2LB2EFFGHXDP3CBJZKN';
+
+function makeSession(orderId = 'order-1') {
+  const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+  return {
+    orderId,
+    status: 'pending',
+    label: 'Test Order',
+    expiresAt,
+    quote: {
+      cryptoAmount: '10.0000000',
+      assetCode: 'XLM',
+      fiatAmount: 9.99,
+      pricePerUnit: 0.999,
+      expiresAt,
+    },
+    payment: {
+      qrDataUrl: 'data:image/png;base64,AAAA',
+      sep0007Uri: 'web+stellar:pay?...',
+    },
+  };
+}
+
+function jsonResponse(body, { ok = true, status = 200, statusText = 'OK' } = {}) {
+  return { ok, status, statusText, json: async () => body };
+}
+
+// ─── In-browser payment flow (handleInBrowserPay) ────────────────────────────
+
+describe('handleInBrowserPay()', () => {
+  // closeModal() clears the polling and expiry intervals that open() starts,
+  // so no test leaks a live timer into the rest of the run.
+  let activeWidget;
+
+  afterEach(() => {
+    if (activeWidget) activeWidget.closeModal();
+    activeWidget = null;
+    // Restore the kit's default signing behaviour between tests.
+    StellarWalletsKit.signTransaction.mockReset();
+    StellarWalletsKit.signTransaction.mockResolvedValue({ signedTxXdr: 'MOCK_SIGNED_XDR' });
+    // Leave the module-level wallet state disconnected for the next suite.
+    const stateCalls = StellarWalletsKit.on.mock.calls.filter(([type]) => type === 'STATE_UPDATED');
+    if (stateCalls.length) {
+      stateCalls[stateCalls.length - 1][1]({ payload: { address: null, networkPassphrase: null } });
+    }
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+  });
+
+  /**
+   * Boots a widget through a fully successful open(): network info + session
+   * creation resolve, the payment UI renders, and the kit is initialized.
+   * `overrides` maps "METHOD url" to a response object for specific calls.
+   */
+  async function openCheckout(orderId, overrides = {}) {
+    const apiUrl = 'https://store.example.com';
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl,
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+    });
+    widget.render();
+    activeWidget = widget;
+    const session = makeSession(orderId);
+
+    global.fetch = jest.fn((url, opts = {}) => {
+      const method = (opts.method || 'GET').toUpperCase();
+      const key = `${method} ${url}`;
+      if (overrides[key]) return Promise.resolve(overrides[key]);
+      if (method === 'GET' && url.endsWith('/api/network')) {
+        return Promise.resolve(jsonResponse(NETWORK_INFO));
+      }
+      if (method === 'POST' && url.endsWith('/api/checkout')) {
+        return Promise.resolve(jsonResponse(session));
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${key}`));
+    });
+
+    await widget.open();
+    return { apiUrl, el, widget, session };
+  }
+
+  /** Invokes the kit's registered STATE_UPDATED handler to set the module-level wallet address. */
+  function setConnectedWallet(address) {
+    const stateCalls = StellarWalletsKit.on.mock.calls.filter(([type]) => type === 'STATE_UPDATED');
+    if (!stateCalls.length) throw new Error('kit state handler not registered — open() must succeed first');
+    stateCalls[stateCalls.length - 1][1]({
+      payload: { address, networkPassphrase: NETWORK_INFO.networkPassphrase },
+    });
+  }
+
+  function fetchUrls() {
+    return global.fetch.mock.calls.map(([url]) => url);
+  }
+
+  it('handleInBrowserPay: signs and submits successfully, then sets status to pending', async () => {
+    const orderId = 'order-pay-1';
+    const txUrl = `https://store.example.com/api/checkout/${orderId}/tx`;
+    const submitUrl = `https://store.example.com/api/checkout/${orderId}/submit`;
+    const { widget, session } = await openCheckout(orderId, {
+      [`POST ${txUrl}`]: jsonResponse({ txXdr: 'TXDR_UNSIGNED', networkPassphrase: NETWORK_INFO.networkPassphrase }),
+      [`POST ${submitUrl}`]: jsonResponse({ submitted: true }),
+    });
+    setConnectedWallet(CUSTOMER_ADDRESS);
+
+    await widget.handleInBrowserPay();
+
+    // Build-tx and submit endpoints were both called with the customer address / signed XDR.
+    expect(fetchUrls()).toEqual(expect.arrayContaining([txUrl, submitUrl]));
+    const txCall = global.fetch.mock.calls.find(([url]) => url === txUrl);
+    expect(txCall[1]).toMatchObject({ method: 'POST' });
+    expect(JSON.parse(txCall[1].body)).toEqual({ customerAddress: CUSTOMER_ADDRESS });
+
+    // The kit signed the server-built XDR for the connected address.
+    expect(StellarWalletsKit.signTransaction).toHaveBeenCalledWith(
+      'TXDR_UNSIGNED',
+      expect.objectContaining({ address: CUSTOMER_ADDRESS, networkPassphrase: NETWORK_INFO.networkPassphrase }),
+    );
+    const submitCall = global.fetch.mock.calls.find(([url]) => url === submitUrl);
+    expect(JSON.parse(submitCall[1].body)).toEqual({ signedTxXdr: 'MOCK_SIGNED_XDR' });
+
+    const statusEl = document.getElementById(`sf-status-${session.orderId}`);
+    expect(statusEl.className).toContain('pending');
+    expect(statusEl.textContent).toContain('waiting for confirmation');
+  });
+
+  it('handleInBrowserPay: user cancels signing, button is re-enabled', async () => {
+    const orderId = 'order-pay-2';
+    const txUrl = `https://store.example.com/api/checkout/${orderId}/tx`;
+    const submitUrl = `https://store.example.com/api/checkout/${orderId}/submit`;
+    const { widget, session } = await openCheckout(orderId, {
+      [`POST ${txUrl}`]: jsonResponse({ txXdr: 'TXDR_UNSIGNED', networkPassphrase: NETWORK_INFO.networkPassphrase }),
+      [`POST ${submitUrl}`]: jsonResponse({ submitted: true }),
+    });
+    setConnectedWallet(CUSTOMER_ADDRESS);
+
+    const payBtn = document.getElementById(`sf-pay-btn-${session.orderId}`);
+    expect(payBtn.disabled).toBe(false);
+    StellarWalletsKit.signTransaction.mockRejectedValueOnce(new Error('User cancelled'));
+
+    await widget.handleInBrowserPay();
+
+    // Cancel path: the submit endpoint is never reached, the button is enabled
+    // again, and the status falls back to the pending spinner state.
+    expect(fetchUrls()).not.toContain(submitUrl);
+    expect(payBtn.disabled).toBe(false);
+    const statusEl = document.getElementById(`sf-status-${session.orderId}`);
+    expect(statusEl.className).toContain('pending');
+    expect(statusEl.textContent).toContain('Waiting for payment');
+  });
+
+  it('handleInBrowserPay: submit endpoint returns 400, dispatches stellarflow:error', async () => {
+    const orderId = 'order-pay-3';
+    const txUrl = `https://store.example.com/api/checkout/${orderId}/tx`;
+    const submitUrl = `https://store.example.com/api/checkout/${orderId}/submit`;
+    const { el, widget, session } = await openCheckout(orderId, {
+      [`POST ${txUrl}`]: jsonResponse({ txXdr: 'TXDR_UNSIGNED', networkPassphrase: NETWORK_INFO.networkPassphrase }),
+      [`POST ${submitUrl}`]: { ok: false, status: 400, json: async () => ({ error: 'Invalid signed transaction' }) },
+    });
+    setConnectedWallet(CUSTOMER_ADDRESS);
+
+    const payBtn = document.getElementById(`sf-pay-btn-${session.orderId}`);
+    const errorEvents = [];
+    el.addEventListener('stellarflow:error', (e) => errorEvents.push(e.detail));
+
+    await widget.handleInBrowserPay();
+
+    expect(fetchUrls()).toContain(submitUrl);
+    expect(errorEvents).toHaveLength(1);
+    expect(errorEvents[0].message).toBe('Invalid signed transaction');
+    const statusEl = document.getElementById(`sf-status-${session.orderId}`);
+    expect(statusEl.className).toContain('review_required');
+    expect(statusEl.textContent).toContain('Invalid signed transaction');
+    // Not a user cancel: the Pay button stays disabled rather than re-enabling.
+    expect(payBtn.disabled).toBe(true);
+  });
+
+  it('handleInBrowserPay: does nothing when no wallet is connected', async () => {
+    const orderId = 'order-pay-4';
+    const { widget } = await openCheckout(orderId);
+    // No wallet: the module-level connected address stays null.
+    setConnectedWallet(null);
+
+    const fetchCallsBefore = global.fetch.mock.calls.length;
+    const signCallsBefore = StellarWalletsKit.signTransaction.mock.calls.length;
+
+    await widget.handleInBrowserPay();
+
+    expect(global.fetch.mock.calls.length).toBe(fetchCallsBefore);
+    expect(StellarWalletsKit.signTransaction.mock.calls.length).toBe(signCallsBefore);
+  });
+
+  it('handleInBrowserPay: build-tx endpoint returns 404, shows error status', async () => {
+    const orderId = 'order-pay-5';
+    const txUrl = `https://store.example.com/api/checkout/${orderId}/tx`;
+    const { el, widget, session } = await openCheckout(orderId, {
+      [`POST ${txUrl}`]: { ok: false, status: 404, json: async () => ({ error: 'Checkout session not found' }) },
+    });
+    setConnectedWallet(CUSTOMER_ADDRESS);
+
+    const errorEvents = [];
+    el.addEventListener('stellarflow:error', (e) => errorEvents.push(e.detail));
+    const signCallsBefore = StellarWalletsKit.signTransaction.mock.calls.length;
+
+    await widget.handleInBrowserPay();
+
+    expect(fetchUrls()).toContain(txUrl);
+    // The build failed before signing: the kit was never asked to sign.
+    expect(StellarWalletsKit.signTransaction.mock.calls.length).toBe(signCallsBefore);
+    expect(errorEvents).toHaveLength(1);
+    expect(errorEvents[0].message).toBe('Checkout session not found');
+    const statusEl = document.getElementById(`sf-status-${session.orderId}`);
+    expect(statusEl.className).toContain('review_required');
+    expect(statusEl.textContent).toContain('Checkout session not found');
+  });
 });
 
 // ─── Modal keyboard accessibility ────────────────────────────────────────────

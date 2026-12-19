@@ -6,11 +6,16 @@ const StellarWalletsKit = {
   on: jest.fn(() => jest.fn()), // returns an unsubscribe fn
   openModal: jest.fn(),
   closeModal: jest.fn(),
+  createButton: jest.fn(),
   signTransaction: jest.fn().mockResolvedValue({ signedTxXdr: 'MOCK_SIGNED_XDR' }),
 };
 
 const defaultModules = jest.fn(() => []);
-const KitEventType = { STATE_UPDATED: 'STATE_UPDATED', CONNECT: 'CONNECT' };
+const KitEventType = {
+  STATE_UPDATED: 'STATE_UPDATED',
+  CONNECT: 'CONNECT',
+  DISCONNECT: 'DISCONNECT',
+};
 const SwkAppDarkTheme = 'DARK';
 
 module.exports = { StellarWalletsKit, defaultModules, KitEventType, SwkAppDarkTheme };
