@@ -12,6 +12,26 @@ checklist.
 
 ## [Unreleased]
 
+
+### 2026-12-22 — docs/examples-105
+
+**Changes:**
+- `docs/examples/plain-html/index.html` (new): minimal HTML checkout page embedding the StellarFlow widget with an SRI-protected `<script>` tag, one `[data-stellarflow]` container configured for a testnet server URL placeholder, `StellarFlow.init()`, and event listeners for `stellarflow:paid`, `stellarflow:review`, and `stellarflow:error` that append event details to an on-page list.
+- `docs/examples/plain-html/README.md` (new): instructions for serving the page (`npx serve` / `python -m http.server`), pointing `data-api-url` at a local demo server, replacing the SRI placeholder, and a link to Friendbot for free testnet funds.
+- `docs/examples/server-side/integration.ts` (new): compilable TypeScript example composing `SqliteSessionStore`, `SqliteIdempotencyStore`, `SessionManager`, `PaymentProcessor`, `HorizonPaymentListener` with `FileCursorStore`, `createHttpWebhookHandler`, and `createCheckoutRouter`. Each step includes a comment explaining the choice.
+- `docs/examples/server-side/README.md` (new): instructions for running against the demo server, the receiving-side HMAC verification snippet from SECURITY.md, a note on graceful shutdown (closing SQLite stores, stopping the listener), and a link to Friendbot.
+- `docs/examples/server-side/tsconfig.json` (new): standalone tsconfig extending `tsconfig.base.json` with `composite: true`, `noEmit: true`, path aliases for `@stellarflow/core` and `@stellarflow/server` pointing at their source, covering `integration.ts`.
+- `tsconfig.json`: added `{ "path": "./docs/examples/server-side" }` reference so `npm run typecheck` covers the example.
+- `packages/server/src/__tests__/example-guard.test.ts` (new): guard test reading `docs/examples/plain-html/index.html` and asserting presence of `data-stellarflow`, `data-api-url`, `data-fiat-amount`, `data-asset`, `integrity`, and `crossorigin`.
+- `README.md`: added "Examples" section near the top with a table pointing at both example directories.
+- `docs/claims-audit.md`: added VERIFIED row for the plain-HTML example attributes guard test.
+
+**Why:** Issue #105 — no worked examples existed for merchants wanting to embed the widget in a plain HTML page or wire up the server packages without reading the full demo server source. The plain-HTML example gives the shortest possible path to a working checkout page; the server-side example shows the SQLite + FileCursorStore + HTTP webhook wiring in a single annotated file. The guard test keeps the HTML example in sync with the widget API as the codebase evolves.
+
+**Tests:** `npm test -- --testPathPattern='example-guard'` passes, `npx tsc -p docs/examples/server-side/tsconfig.json --noEmit` passes, `npm run lint` passes, `bash scripts/check_claims.sh` passes.
+
+closes #105
+
 ### 2026-12-19 — docs/troubleshooting-104
 
 **Changes:**

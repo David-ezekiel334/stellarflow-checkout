@@ -1,0 +1,15 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "dist",
+    "composite": true,
+    "noEmit": true,
+    "paths": {
+      "@stellarflow/core": ["../../packages/core/src/index.ts"],
+      "@stellarflow/server": ["../../packages/server/src/index.ts"]
+    }
+  },
+  "include": ["integration.ts"],
+  "exclude": ["node_modules", "dist"]
+}
