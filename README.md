@@ -509,374 +509,42 @@ fine for tests, not for production).
 
 ## Contract interface
 
-### `POST /api/checkout`
+The classic checkout router exposes six routes under `/api`:
 
-Create a checkout session.
+| Method | Path | Summary |
+|--------|------|---------|
+| `POST` | `/api/checkout` | Create a session; returns a SEP-0007 URI, QR codes, and a one-time `sessionToken` |
+| `GET` | `/api/checkout/:orderId` | Poll session status; full payload gated by `X-StellarFlow-Session-Token` header |
+| `POST` | `/api/checkout/:orderId/tx` | Build an unsigned payment transaction for in-browser signing |
+| `POST` | `/api/checkout/:orderId/submit` | Validate and submit a signed transaction XDR to Horizon |
+| `GET` | `/api/sessions` | List all sessions (merchant dashboard / demo) |
+| `GET` | `/api/network` | Return `{ network, networkPassphrase, horizonUrl }` for widget initialisation |
 
-**Body:** `{ fiatAmount: number, assetCode: 'XLM' | 'USDC', label?: string }`
-
-**Returns:**
-```json
-{
-  "orderId": "1",
-  "status": "pending",
-  "sessionToken": "3f9c…64 hex chars…",
-  "quote": { "cryptoAmount": "99.9000000", "assetCode": "XLM", "pricePerUnit": 0.1, "fiatAmount": 9.99, "expiresAt": "..." },
-  "payment": { "destination": "GXXX...", "sep0007Uri": "web+stellar:pay?...", "qrDataUrl": "data:image/png;base64,..." }
-}
-```
-
-`sessionToken` is a one-time per-session capability (32 random bytes, hex). Send it
-back as the `X-StellarFlow-Session-Token` header on the status endpoint to receive
-the full session payload.
-
-### `GET /api/checkout/:orderId`
-
-Poll session status. OrderIds are small sequential integers (they double as the
-payment `MEMO_ID`), so this endpoint never exposes order contents to an
-unauthenticated poller.
-
-**Without `X-StellarFlow-Session-Token` (or with a wrong token)** — HTTP 200:
-```json
-{ "orderId": "1", "status": "pending", "expiresAt": "2026-12-18T12:00:00.000Z" }
-```
-
-**With the matching `X-StellarFlow-Session-Token` header** — HTTP 200:
-```json
-{ "orderId": "1", "status": "pending", "label": "Order #1", "expiresAt": "2026-12-18T12:00:00.000Z", "asset": { "code": "XLM" }, "amount": "99.9000000" }
-```
-
-Statuses are `pending`, `submitting`, `paid`, `expired`, `underpayment`,
-`wrong_asset`, or `review_required`.
-
-### `POST /api/checkout/:orderId/tx`
-
-Build an unsigned payment transaction for in-browser wallet signing.
-
-**Body:** `{ customerAddress: string }`
-
-**Returns:** `{ txXdr: string, networkPassphrase: string }`
-
-### `POST /api/checkout/:orderId/submit`
-
-Validate and submit a signed transaction XDR to Horizon. Validates destination,
-asset, amount, and MEMO_ID before forwarding — prevents request forgery.
-
-**Body:** `{ signedTxXdr: string }`
-
-### `GET /api/sessions`
-
-List all sessions (for merchant dashboard / demo use).
-
-### `GET /api/network`
-
-Returns `{ network, networkPassphrase, horizonUrl }` — used by the widget to
-initialise the Stellar Wallets Kit without hardcoded config.
+For complete request/response field tables, status enumerations, and error codes
+see **[docs/api.md](docs/api.md#classic-checkout-routes)**.
 
 ---
 
 ## Soroban escrow API
 
-All nine endpoints share a base path of `/api/escrow`. The escrow router requires
+The escrow router exposes nine routes under `/api/escrow`. It requires
 `ESCROW_CONTRACT_ID` and `SOROBAN_RPC_URL` to be set; every endpoint returns
 `503 Service Unavailable` if either is absent.
 
-### `POST /api/escrow`
-
-Create an escrow session and receive an unsigned deposit transaction XDR to pass
-to your wallet for signing.
-
-**Authentication:** none
-
-**Request body:**
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `payerAddress` | `string` | ✅ | Stellar public key of the payer (`G...`) |
-| `merchantAddress` | `string` | ✅ | Stellar public key of the merchant (`G...`) — must differ from `payerAddress` |
-| `tokenContractId` | `string` | ✅ | Stellar contract address of the SAC token (`C...`) |
-| `amount` | `string` | ✅ | Positive integer string in token smallest units (e.g. `"10000000"` for 1 XLM) |
-| `timeoutLedgers` | `number` | ❌ | Ledgers until payer self-refund is allowed (`1`–`6307200`); omit to use the server default |
-
-**Response `201 Created`:**
-
-```json
-{
-  "orderId": "a1b2c3d4...",
-  "sessionId": "1",
-  "status": "pending",
-  "unsignedDepositXdr": "<base64-XDR>",
-  "networkPassphrase": "Test SDF Network ; September 2015",
-  "createdAt": "2026-01-01T00:00:00.000Z"
-}
-```
-
-**Errors:** `400` (invalid fields or same payer/merchant), `503` (escrow not configured)
-
----
-
-### `POST /api/escrow/:orderId/submit`
-
-Submit the wallet-signed deposit XDR. Validates all 13 XDR arguments against the
-session before forwarding to the Soroban RPC, then verifies the on-chain record
-after confirmation.
-
-**Authentication:** none
-
-**Request body:**
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `signedDepositXdr` | `string` | ✅ | Wallet-signed transaction XDR (base64) |
-
-**Response `200 OK`:**
-
-```json
-{
-  "txHash": "deadbeef...",
-  "status": "deposited",
-  "orderId": "a1b2c3d4..."
-}
-```
-
-**Errors:** `400` (invalid/mismatched XDR, on-chain mismatch), `404` (session not found), `409` (session not pending or submit already in progress), `503` (escrow not configured)
-
----
-
-### `POST /api/escrow/:orderId/release`
-
-Build an unsigned release XDR. Only valid after a confirmed deposit.
-
-**Authentication:** `Authorization: Bearer <RELEASE_API_KEY>` (required in production; open in non-production when `RELEASE_API_KEY` is unset)
-
-**Request body:**
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `merchantAddress` | `string` | ✅ | Must match the merchant recorded in the session |
-| `amount` | `string` | ❌ | Positive integer string (token smallest unit) to release partially; must not exceed the session's remaining amount. Omit to release the full remaining amount |
-
-**Response `200 OK`:**
-
-```json
-{
-  "unsignedReleaseXdr": "<base64-XDR>",
-  "networkPassphrase": "Test SDF Network ; September 2015",
-  "orderId": "a1b2c3d4...",
-  "amount": "10000000",
-  "remainingAmount": "10000000"
-}
-```
-
-`amount` is the settlement amount encoded into the XDR (the full remaining
-amount when the request omitted `amount`); `remainingAmount` is the balance the
-server still tracks as held before this operation.
-
-**Errors:** `400` (invalid address, invalid/oversized `amount`), `401` (bad or missing Bearer key), `403` (address mismatch), `404` (session not found), `409` (session not in `deposited` state), `503` (escrow not configured or no key in production)
-
----
-
-### `POST /api/escrow/:orderId/release/submit`
-
-Submit the wallet-signed release XDR to transfer funds from the escrow contract to the merchant.
-
-**Authentication:** `Authorization: Bearer <RELEASE_API_KEY>` (same requirement as `/release`)
-
-**Request body:**
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `signedReleaseXdr` | `string` | ✅ | Wallet-signed release transaction XDR |
-| `amount` | `string` | ❌ | Settlement amount the XDR is expected to carry; omit when the XDR settles the full remaining amount |
-
-**Response `200 OK`:**
-
-```json
-{
-  "txHash": "deadbeef...",
-  "status": "fulfilled",
-  "orderId": "a1b2c3d4...",
-  "remainingAmount": "0"
-}
-```
-
-A partial release returns `"status": "deposited"` with the post-operation
-`remainingAmount`; the terminal `"fulfilled"` status is returned only when the
-on-chain record reports `Released`.
-
-**Errors:** `400` (invalid/mismatched XDR — including an amount argument that differs from the requested amount or exceeds the remaining amount — or on-chain status other than `Held`/`Released`), `401` (auth), `404` (not found), `409` (not deposited or already in progress), `503` (not configured)
-
----
-
-### `POST /api/escrow/:orderId/refund`
-
-Build an unsigned refund XDR. Can be called by either the payer or the merchant.
-
-**Authentication:** none
-
-**Request body:**
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `callerAddress` | `string` | ✅ | Stellar public key of the caller — must be the payer or merchant for this session |
-| `amount` | `string` | ❌ | Positive integer string (token smallest unit) to refund partially; must not exceed the session's remaining amount. Omit to refund the full remaining amount |
-
-**Response `200 OK`:**
-
-```json
-{
-  "unsignedRefundXdr": "<base64-XDR>",
-  "networkPassphrase": "Test SDF Network ; September 2015",
-  "orderId": "a1b2c3d4...",
-  "amount": "10000000",
-  "remainingAmount": "10000000"
-}
-```
-
-**Errors:** `400` (invalid address, invalid/oversized `amount`), `403` (caller is neither payer nor merchant), `404` (session not found), `409` (session not in `deposited` state), `503` (escrow not configured)
-
----
-
-### `POST /api/escrow/:orderId/refund/submit`
-
-Submit the wallet-signed refund XDR to return funds from the escrow contract to the payer.
-
-**Authentication:** none
-
-**Request body:**
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `signedRefundXdr` | `string` | ✅ | Wallet-signed refund transaction XDR |
-| `callerAddress` | `string` | ✅ | Must be the payer or merchant for this session |
-| `amount` | `string` | ❌ | Settlement amount the XDR is expected to carry; omit when the XDR settles the full remaining amount |
-
-**Response `200 OK`:**
-
-```json
-{
-  "txHash": "deadbeef...",
-  "status": "refunded",
-  "orderId": "a1b2c3d4...",
-  "remainingAmount": "0"
-}
-```
-
-A partial refund returns `"status": "deposited"` with the post-operation
-`remainingAmount`; the terminal `"refunded"` status is returned only when the
-on-chain record reports `Refunded`.
-
-**Errors:** `400` (invalid/mismatched XDR — including an amount argument that differs from the requested amount or exceeds the remaining amount — or on-chain status other than `Held`/`Refunded`), `403` (caller mismatch), `404` (not found), `409` (not deposited or already in progress), `503` (not configured)
-
----
-
-### `POST /api/escrow/:orderId/extend`
-
-Build an unsigned `extend_escrow_ttl` transaction XDR. The contract call only
-extends the persistent-storage TTL of the escrow entry; it moves no funds and
-changes no status, so the session stays `deposited` and the on-chain status
-stays `Held`. Callable by either the payer or the merchant (a keeper bot signs
-as one of them); see [`contracts/escrow/README.md`](contracts/escrow/README.md)
-for why manual TTL extension is needed for long-held escrows.
-
-**Authentication:** none (same as `/refund` — the operation cannot move funds or change escrow state)
-
-**Request body:**
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `callerAddress` | `string` | ✅ | Stellar public key of the caller — must be the payer or merchant for this session; becomes the transaction source account |
-
-**Response `200 OK`:**
-
-```json
-{
-  "unsignedExtendXdr": "<base64-XDR>",
-  "networkPassphrase": "Test SDF Network ; September 2015",
-  "orderId": "a1b2c3d4..."
-}
-```
-
-**Errors:** `400` (invalid address), `403` (caller is neither payer nor merchant), `404` (session not found), `409` (session not in `deposited` state), `503` (escrow not configured)
-
----
-
-### `POST /api/escrow/:orderId/extend/submit`
-
-Submit the wallet-signed `extend_escrow_ttl` XDR. Validates the transaction
-(single `invokeContract` operation against the session's contract, method
-`extend_escrow_ttl`, single `order_id` argument equal to the session's order
-ID, transaction source equal to the requesting `callerAddress`) before
-forwarding it to the Soroban RPC.
-
-**Authentication:** none
-
-**Request body:**
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `signedExtendXdr` | `string` | ✅ | Wallet-signed extend transaction XDR (base64) |
-| `callerAddress` | `string` | ✅ | Must be the payer or merchant for this session |
-
-**Response `200 OK`:**
-
-```json
-{
-  "txHash": "deadbeef...",
-  "status": "deposited",
-  "orderId": "a1b2c3d4..."
-}
-```
-
-The response reports `status: "deposited"` because the escrow status on-chain
-remains `Held` — only the storage TTL changed.
-
-**Errors:** `400` (invalid/mismatched XDR, on-chain status ≠ `Held` after confirmation), `403` (caller mismatch), `404` (not found), `409` (not deposited or an extend submission already in progress), `503` (not configured)
-
----
-
-### `GET /api/escrow/:orderId`
-
-Read the current session state and the on-chain escrow record.
-
-**Authentication:** none
-
-**Response `200 OK`:**
-
-```json
-{
-  "orderId": "a1b2c3d4...",
-  "status": "deposited",
-  "onChain": {
-    "payer": "GPAY...",
-    "merchant": "GMER...",
-    "amount": "10000000",
-    "remaining": "10000000",
-    "token": "CTOKEN...",
-    "status": "Held",
-    "deposited_at": 54321,
-    "timeout_ledgers": 518400
-  },
-  "reconcileError": null,
-  "session": {
-    "sessionId": "1",
-    "payerAddress": "GPAY...",
-    "merchantAddress": "GMER...",
-    "tokenContractId": "CTOKEN...",
-    "amount": "10000000",
-    "remainingAmount": "10000000",
-    "network": "testnet",
-    "contractId": "CCONTRACT...",
-    "createdAt": "2026-01-01T00:00:00.000Z"
-  }
-}
-```
-
-`onChain` is `null` if the deposit has not yet been confirmed on-chain.
-`reconcileError` is a non-null string if the on-chain record fields do not match
-the session (payer, merchant, amount, or token mismatch).
-
-**Errors:** `404` (session not found), `503` (escrow not configured)
+| Method | Path | Auth | Summary |
+|--------|------|------|---------|
+| `POST` | `/api/escrow` | none | Create session; return unsigned deposit XDR |
+| `POST` | `/api/escrow/:orderId/submit` | none | Submit signed deposit XDR; verify on-chain record |
+| `POST` | `/api/escrow/:orderId/release` | Bearer key | Build unsigned release XDR |
+| `POST` | `/api/escrow/:orderId/release/submit` | Bearer key | Submit signed release XDR |
+| `POST` | `/api/escrow/:orderId/refund` | none | Build unsigned refund XDR |
+| `POST` | `/api/escrow/:orderId/refund/submit` | none | Submit signed refund XDR |
+| `POST` | `/api/escrow/:orderId/extend` | none | Build unsigned `extend_escrow_ttl` XDR |
+| `POST` | `/api/escrow/:orderId/extend/submit` | none | Submit signed `extend_escrow_ttl` XDR |
+| `GET` | `/api/escrow/:orderId` | none | Read session state and on-chain record |
+
+For complete request/response field tables, session status enumerations, contract
+error codes, and RPC error kinds see **[docs/api.md](docs/api.md#escrow-routes)**.
 
 ---
 

@@ -255,11 +255,11 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 
 ---
 
-## docs/examples/
+## docs/api.md
 
 | Claim | Source § section | Implementing function/file | Test name | Status |
 |-------|-----------------|---------------------------|-----------|--------|
-| Plain-HTML example contains the required widget integration attributes (`data-stellarflow`, `data-api-url`, `data-fiat-amount`, `data-asset`) and both `integrity` and `crossorigin` on the script tag | docs/examples/plain-html/index.html | `packages/server/src/__tests__/example-guard.test.ts` | `contains data-stellarflow attribute`, `contains data-api-url attribute`, `contains data-fiat-amount attribute`, `contains data-asset attribute`, `contains integrity attribute on the script tag`, `contains crossorigin attribute on the script tag` | VERIFIED |
+| Every route in docs/api.md matches a registered Express route (drift guard) | docs/api.md (all sections) | `packages/server/src/checkout-router.ts`, `packages/server/src/escrow-router.ts` | `the documented and registered route sets are identical` | VERIFIED |
 
 ---
 

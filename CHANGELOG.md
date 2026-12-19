@@ -13,24 +13,22 @@ checklist.
 ## [Unreleased]
 
 
-### 2026-12-22 — docs/examples-105
+### 2026-12-23 — docs/api-reference-103
 
 **Changes:**
-- `docs/examples/plain-html/index.html` (new): minimal HTML checkout page embedding the StellarFlow widget with an SRI-protected `<script>` tag, one `[data-stellarflow]` container configured for a testnet server URL placeholder, `StellarFlow.init()`, and event listeners for `stellarflow:paid`, `stellarflow:review`, and `stellarflow:error` that append event details to an on-page list.
-- `docs/examples/plain-html/README.md` (new): instructions for serving the page (`npx serve` / `python -m http.server`), pointing `data-api-url` at a local demo server, replacing the SRI placeholder, and a link to Friendbot for free testnet funds.
-- `docs/examples/server-side/integration.ts` (new): compilable TypeScript example composing `SqliteSessionStore`, `SqliteIdempotencyStore`, `SessionManager`, `PaymentProcessor`, `HorizonPaymentListener` with `FileCursorStore`, `createHttpWebhookHandler`, and `createCheckoutRouter`. Each step includes a comment explaining the choice.
-- `docs/examples/server-side/README.md` (new): instructions for running against the demo server, the receiving-side HMAC verification snippet from SECURITY.md, a note on graceful shutdown (closing SQLite stores, stopping the listener), and a link to Friendbot.
-- `docs/examples/server-side/tsconfig.json` (new): standalone tsconfig extending `tsconfig.base.json` with `composite: true`, `noEmit: true`, path aliases for `@stellarflow/core` and `@stellarflow/server` pointing at their source, covering `integration.ts`.
-- `tsconfig.json`: added `{ "path": "./docs/examples/server-side" }` reference so `npm run typecheck` covers the example.
-- `packages/server/src/__tests__/example-guard.test.ts` (new): guard test reading `docs/examples/plain-html/index.html` and asserting presence of `data-stellarflow`, `data-api-url`, `data-fiat-amount`, `data-asset`, `integrity`, and `crossorigin`.
-- `README.md`: added "Examples" section near the top with a table pointing at both example directories.
-- `docs/claims-audit.md`: added VERIFIED row for the plain-HTML example attributes guard test.
+- `docs/api.md` (new): authoritative API reference covering every route of both routers (6 classic + 9 escrow) with method, path, auth requirement, request body field table, response field table, and error statuses. Includes the session status enumerations (classic with `overpaid`; escrow with `mismatch`), the contract error-code table with HTTP mapping (1→409, 2→404, 3→409, 4→409, 5→403, 6→403, 7→409, 8→400, 9→400, 10→400), and the RPC error kinds with HTTP statuses (SIMULATION_FAILED→400, SEND_FAILED→502, TX_FAILED→400, POLL_TIMEOUT→504, INVALID_XDR→400, NETWORK_ERROR→502).
+- `packages/server/src/__tests__/api-docs.test.ts` (new): drift-guard test that reads `docs/api.md`, extracts every documented `METHOD /api/...` route, enumerates the actual routes from both routers' `router.stack` with `:param` placeholders normalised, and fails with a diff when either side has a route the other lacks.
+- `README.md`: "Contract interface" section trimmed from full field tables to a short summary table plus a link to `docs/api.md`. "Soroban escrow API" section trimmed to a route table plus a link. The curl walk-through sections are unchanged.
+- `docs/claims-audit.md`: added `docs/api.md` section with VERIFIED row for the drift-guard test.
 
-**Why:** Issue #105 — no worked examples existed for merchants wanting to embed the widget in a plain HTML page or wire up the server packages without reading the full demo server source. The plain-HTML example gives the shortest possible path to a working checkout page; the server-side example shows the SQLite + FileCursorStore + HTTP webhook wiring in a single annotated file. The guard test keeps the HTML example in sync with the widget API as the codebase evolves.
+**Why:** Issue #103 — the endpoint documentation lived in long README sections mixing prose, flows, and curl examples. Integrators had no single reference page and nothing kept route documentation honest when a route changed.
 
-**Tests:** `npm test -- --testPathPattern='example-guard'` passes, `npx tsc -p docs/examples/server-side/tsconfig.json --noEmit` passes, `npm run lint` passes, `bash scripts/check_claims.sh` passes.
+**Tests:**
+- Positive: `npm test -- --testPathPattern='api-docs'` passes when docs/api.md and both routers are in sync.
+- Negative: adding a fictitious route to `docs/api.md` causes the test to fail with a diff showing the extra documented route has no match in the router stack; reverting restores green.
+- `npm run lint`, `npm run typecheck`, `bash scripts/check_claims.sh` pass.
 
-closes #105
+closes #103
 
 ### 2026-12-19 — docs/troubleshooting-104
 
