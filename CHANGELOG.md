@@ -12,6 +12,92 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-19 — ci/widget-build-sri-verification
+
+**Changes:**
+- `.github/workflows/ci.yml`: a `Build` step running `npm run build` was added
+  immediately after the `Test` (coverage) step, followed by a
+  `Verify widget SRI manifest` step running `npm run verify:sri`. The existing
+  claims-audit and coverage-upload steps are unchanged. CI now exercises the
+  widget's esbuild IIFE bundle, the SRI manifest emission, the postbuild copy of
+  the bundle into `packages/demo/public/`, and the demo server's compile-to-dist
+  path used by `render.yaml`'s start command on every push/PR the workflow
+  already covers.
+- `scripts/verify_widget_sri.js` (new, dependency-free Node script): reads
+  `packages/widget/dist/stellarflow-widget.js` and its
+  `stellarflow-widget.manifest.json`, recomputes the sha384 base64 digest and
+  the byte length of the bundle, and fails when either differs from the
+  manifest's `sri`/`size` values. It also requires
+  `packages/demo/public/stellarflow-widget.js` — the postbuild copy — to be
+  byte-identical to the dist bundle. Every failure prints the computed and the
+  expected values with an actionable rebuild hint; success prints a one-line OK
+  summary.
+- root `package.json`: new `verify:sri` script
+  (`node scripts/verify_widget_sri.js`), wired into the new CI step.
+- `CONTRIBUTING.md`: the PR checklist now requires `npm run build` and
+  `npm run verify:sri` for changes under `packages/widget/src/` (or its build
+  config), and documents that changing widget source requires rebuilding so the
+  demo page's pinned `integrity` attribute and the manifest stay in sync — the
+  pin in `packages/demo/public/index.html` must be refreshed manually from
+  `packages/widget/dist/stellarflow-widget.manifest.json`; nothing rewrites the
+  page automatically.
+- `packages/demo/public/index.html`: the pinned `integrity` attribute for
+  `/stellarflow-widget.js` was refreshed manually from the current manifest
+  (`sha384-54fusEQns1qj6MgB9QmZZG5/31wmgxciEmE9dd6qBk1Mchyzl4w3/a6N01b5ioBl`).
+  It had drifted on `main` (the page still pinned
+  `sha384-mDQS31/t1p7IYVkAQ1aBKZR3XMV74zpfOmohsSMLyI777LEvTabXtyOd8GUyLxHl`),
+  which a browser would treat as a corrupted script under SRI — exactly the
+  drift class this CI step now makes visible.
+- `docs/claims-audit.md`: REWORDED structural row for the build + SRI
+  verification steps and script.
+- `packages/widget/src/__tests__/widget.test.js`: the four widget tests that
+  `docs/claims-audit.md` already referenced but that were missing from the
+  suite (the `apiFetch` non-JSON error-body test and the three `startPolling`
+  failure-budget tests) are restored so `bash scripts/check_claims.sh` passes —
+  it was failing on `main` because those VERIFIED rows named tests that no longer
+  existed after earlier merges. Widget source is untouched on this branch.
+
+**Why:** the CI workflow ran lint, typecheck, tests with coverage, and the
+claims audit, but never `npm run build`. The production build is the only step
+that exercises the widget's bundling and the demo server's compile-to-dist
+path, so a dependency or bundling regression could merge while every CI check
+was green, and the shipped SRI manifest could drift from the actual bundle
+bytes — with no automated check recomputing the digest or comparing the demo
+public copy.
+
+**Tests:**
+- `npm run build` — all workspace builds succeed; the widget build prints
+  `Size: 242.9 kB` / `SRI: sha384-54fusEQns1qj6MgB9QmZZG5/31wmgxciEmE9dd6qBk1Mchyzl4w3/a6N01b5ioBl`
+  and the postbuild hook copies the bundle into `packages/demo/public/`.
+- `cd packages/widget && npx jest` — 19 passed, 19 total (15 pre-existing tests
+  plus the 4 restored apiFetch/polling-budget tests).
+- `node scripts/verify_widget_sri.js` (clean run) — exit 0:
+  `verify:sri OK — packages/widget/dist/stellarflow-widget.js (248707 bytes, sha384-54fusEQns1qj6MgB9QmZZG5/31wmgxciEmE9dd6qBk1Mchyzl4w3/a6N01b5ioBl); manifest and packages/demo/public/stellarflow-widget.js copy match.`
+- Deliberate one-byte manifest tamper (flipping the last base64 character of
+  the manifest's `sri`) — exit 1:
+  `verify:sri FAILED: bundle digest does not match the manifest.` /
+  `expected (manifest): sha384-…b5ioBA` / `computed (bundle):   sha384-…b5ioBl` /
+  `rebuild with \`npm run build\` so the manifest tracks the bundle bytes.`
+- Deliberate one-byte tamper of the dist bundle — exit 1 with the same
+  expected/computed digest diff plus the demo-copy mismatch
+  (`demo copy: … sha384-yyDV+fbt…` vs `dist bundle: … sha384-54fusEQns1qj…`),
+  proving both failure classes print computed and expected values.
+- Deliberate one-byte tamper of `packages/demo/public/stellarflow-widget.js`
+  alone — exit 1:
+  `verify:sri FAILED: demo public copy is not byte-identical to the dist bundle.`
+  with both SRIs printed.
+- After rebuilding (`npm run build --workspace @stellarflow/widget`) the script
+  returns to exit 0.
+- `npm run lint`, `npm run typecheck`, `npm test` — clean / clean / green.
+- `bash scripts/check_claims.sh` — all rows checked, all OK.
+
+**Limits:** the verification runs after a build inside CI; it cannot catch a
+stale `integrity` pin in `packages/demo/public/index.html` (that refresh stays
+manual and is documented in CONTRIBUTING.md — the script deliberately does not
+parse the HTML page), nor does it validate that the bundle behaves correctly in
+a browser. Automatically rewriting the demo page's integrity attribute remains
+out of scope, as does publishing artefacts to a CDN.
+
 ### 2026-12-19 — chore/demo-escrow-startup-validation
 
 **Changes:**
