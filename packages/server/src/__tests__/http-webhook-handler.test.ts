@@ -144,6 +144,7 @@ describe('createHttpWebhookHandler — error handling', () => {
     const handler = createHttpWebhookHandler({
       url: 'https://example.com/webhook',
       secret: 'secret',
+      retryDelaysMs: [], // disable retrying so the test completes without delays
       fetchImpl: fakeFetch,
     });
 
@@ -161,6 +162,7 @@ describe('createHttpWebhookHandler — error handling', () => {
     const handler = createHttpWebhookHandler({
       url: 'https://example.com/webhook',
       secret: 'secret',
+      retryDelaysMs: [], // disable retrying so the test completes without delays
       fetchImpl: fakeFetch,
     });
 
@@ -187,14 +189,157 @@ describe('createHttpWebhookHandler — error handling', () => {
       url: 'https://example.com/webhook',
       secret: 'secret',
       timeoutMs: 100,
+      retryDelaysMs: [], // disable retrying so only one attempt is made
       fetchImpl: fakeFetch,
     });
 
     const promise = handler(makeEvent());
-    jest.advanceTimersByTime(200);
+    await jest.runAllTimersAsync();
     await expect(promise).resolves.toBeUndefined();
 
     consoleSpy.mockRestore();
     jest.useRealTimers();
+  });
+});
+
+// ─── createHttpWebhookHandler — retry behaviour ───────────────────────────
+
+describe('createHttpWebhookHandler — retry behaviour', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('succeeds on the second attempt after one 503', async () => {
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let callCount = 0;
+    const fakeFetch = jest.fn().mockImplementation(async () => {
+      callCount++;
+      if (callCount === 1) return errorResponse(503, 'Service Unavailable');
+      return okResponse();
+    });
+
+    const handler = createHttpWebhookHandler({
+      url: 'https://example.com/webhook',
+      secret: 'secret',
+      retryDelaysMs: [0],
+      fetchImpl: fakeFetch,
+    });
+
+    const promise = handler(makeEvent());
+    // Advance timers to let the retry delay resolve.
+    await jest.runAllTimersAsync();
+    await promise;
+
+    expect(fakeFetch).toHaveBeenCalledTimes(2);
+    expect(consoleSpy).not.toHaveBeenCalled();
+    consoleSpy.mockRestore();
+  });
+
+  it('exhausts all three attempts and logs only the final failure', async () => {
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const fakeFetch = jest.fn().mockResolvedValue(errorResponse(503, 'Service Unavailable'));
+
+    const handler = createHttpWebhookHandler({
+      url: 'https://example.com/webhook',
+      secret: 'secret',
+      retryDelaysMs: [0, 0],
+      fetchImpl: fakeFetch,
+    });
+
+    const promise = handler(makeEvent());
+    await jest.runAllTimersAsync();
+    await promise;
+
+    expect(fakeFetch).toHaveBeenCalledTimes(3);
+    expect(consoleSpy).toHaveBeenCalledTimes(1);
+    expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('3 attempt'));
+    consoleSpy.mockRestore();
+  });
+
+  it('a 400 response produces exactly one call and no retry', async () => {
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const fakeFetch = jest.fn().mockResolvedValue(errorResponse(400, 'Bad Request'));
+
+    const handler = createHttpWebhookHandler({
+      url: 'https://example.com/webhook',
+      secret: 'secret',
+      retryDelaysMs: [0, 0],
+      fetchImpl: fakeFetch,
+    });
+
+    const promise = handler(makeEvent());
+    await jest.runAllTimersAsync();
+    await promise;
+
+    expect(fakeFetch).toHaveBeenCalledTimes(1);
+    consoleSpy.mockRestore();
+  });
+
+  it('the delivery-id header is identical across retry attempts and differs between two separate events', async () => {
+    // First event: fail twice then succeed to exercise multiple attempts.
+    let attempt = 0;
+    const fakeFetch = jest.fn().mockImplementation(async () => {
+      attempt++;
+      if (attempt <= 2) return errorResponse(503, 'Unavailable');
+      return okResponse();
+    });
+
+    const handler = createHttpWebhookHandler({
+      url: 'https://example.com/webhook',
+      secret: 'secret',
+      retryDelaysMs: [0, 0],
+      fetchImpl: fakeFetch,
+    });
+
+    const promise1 = handler(makeEvent());
+    await jest.runAllTimersAsync();
+    await promise1;
+
+    // All three calls for the first event must share the same delivery-id.
+    const calls = fakeFetch.mock.calls as [string, RequestInit][];
+    const ids1 = calls.slice(0, 3).map((c) => (c[1].headers as Record<string, string>)['X-StellarFlow-Delivery-Id']);
+    expect(ids1[0]).toBe(ids1[1]);
+    expect(ids1[1]).toBe(ids1[2]);
+
+    // Second event: succeeds immediately.
+    fakeFetch.mockReset();
+    fakeFetch.mockResolvedValue(okResponse());
+    const promise2 = handler(makeEvent());
+    await jest.runAllTimersAsync();
+    await promise2;
+
+    const id2 = (fakeFetch.mock.calls[0] as [string, RequestInit])[1];
+    const deliveryId2 = (id2.headers as Record<string, string>)['X-StellarFlow-Delivery-Id'];
+
+    // The two events must have different delivery IDs.
+    expect(deliveryId2).not.toBe(ids1[0]);
+  });
+
+  it('a thrown fetch error retries like a 5xx', async () => {
+    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let callCount = 0;
+    const fakeFetch = jest.fn().mockImplementation(async () => {
+      callCount++;
+      if (callCount === 1) throw new Error('ECONNREFUSED');
+      return okResponse();
+    });
+
+    const handler = createHttpWebhookHandler({
+      url: 'https://example.com/webhook',
+      secret: 'secret',
+      retryDelaysMs: [0],
+      fetchImpl: fakeFetch,
+    });
+
+    const promise = handler(makeEvent());
+    await jest.runAllTimersAsync();
+    await promise;
+
+    expect(fakeFetch).toHaveBeenCalledTimes(2);
+    expect(consoleSpy).not.toHaveBeenCalled();
+    consoleSpy.mockRestore();
   });
 });

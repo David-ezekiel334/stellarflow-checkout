@@ -172,6 +172,9 @@ app.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => {
 - Use `timingSafeEqual` for the final comparison to prevent timing-oracle attacks.
 - The `WEBHOOK_SECRET` must match the secret passed to `createHttpWebhookHandler()` on
   the server side. See `packages/demo/.env.example` for configuration.
+- Each delivery attempt for the same event carries the same `X-StellarFlow-Delivery-Id`
+  header (hex of 16 random bytes). Use this header to deduplicate retries: record the
+  id on first receipt and discard any subsequent request with the same id.
 
 ## Known limitations (v1)
 
@@ -181,8 +184,13 @@ app.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => {
   tracked separately. Do not use the in-memory stores for production.
 - **HTTP webhook delivery.** `createHttpWebhookHandler()` ships in `@stellarflow/server`
   (`packages/server/src/http-webhook-handler.ts`) and is documented in this file's
-  webhook signing section above. Delivery is fire-and-forget with no retry; failed
-  handlers are logged but not retried.
+  webhook signing section above. Delivery is retried up to 3 attempts (initial + 2
+  retries) with delays of 1 s then 5 s between attempts. Network errors and 5xx
+  responses are retried; a non-429 4xx is treated as a permanent rejection with no
+  retry. After all attempts are exhausted the failure is logged but never propagated
+  into `SessionManager`. Each delivery includes an `X-StellarFlow-Delivery-Id` header
+  (16 random bytes as hex) that is fixed for the event and identical across all retry
+  attempts, so merchant endpoints can deduplicate retried deliveries.
 
 ### Release API key (`RELEASE_API_KEY`)
 
