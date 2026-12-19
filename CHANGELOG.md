@@ -12,6 +12,33 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-19 — docs/troubleshooting-104
+
+**Changes:**
+- `docs/troubleshooting.md` (new): troubleshooting guide covering ten symptom
+  groups: 503 on all escrow routes (`notConfigured` guard), `POLL_TIMEOUT` and
+  the other RPC error kinds (`TX_FAILED`, `SEND_FAILED`, `SIMULATION_FAILED`,
+  `NETWORK_ERROR`), session `mismatch` status, widget error modal causes,
+  cross-origin request failures, Horizon cursor file behaviour and missed
+  payments after downtime, 429 rate-limit responses, demo server startup exit
+  on `MERCHANT_ADDRESS`, and quote expiry on both checkout modes.
+- `README.md`: added a "Troubleshooting" section pointer near the top, before
+  the checkout-modes table.
+- `SECURITY.md`: added "See also" references to `docs/troubleshooting.md` in
+  the Rate limiting and Release API key sections.
+
+**Why:** The escrow API error kinds, 503 guard, cursor file behaviour, CORS
+default, rate-limiter configuration, and startup fail-fasts are documented
+only in source-file comments. Issue #104 asked for a single operator-facing
+reference that maps symptoms to causes and fixes without requiring source
+reading.
+
+**Tests:** No new tests added. `npm test`, `npm run lint`, `npm run typecheck`,
+and `bash scripts/check_claims.sh` all pass unchanged — this is a
+documentation-only change.
+
+closes #104
+
 ### 2026-12-21 — fix/review-status-passthrough-125
 
 **Changes:**

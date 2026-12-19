@@ -199,6 +199,8 @@ protected by a Bearer token (`RELEASE_API_KEY`). The comparison uses
 - If `RELEASE_API_KEY` is not set, both endpoints are open (dev convenience).
   Never deploy to production without setting this variable.
 
+See also [docs/troubleshooting.md](docs/troubleshooting.md) — §1 (503 on escrow routes) for the full `notConfigured` guard behaviour and §3 for RPC error kinds.
+
 ---
 
 ## Soroban escrow contract security (v0.2)
@@ -340,4 +342,6 @@ The escrow session store is in-memory. A server restart loses all session state.
 ### Rate limiting
 
 The `/api/escrow` routes are subject to the same rate limiter configured in `packages/demo/src/server.ts` (60 req/min per IP). For production, consider separate, more aggressive limits on the write endpoints (`/submit`, `/release`, `/refund`).
+
+See also [docs/troubleshooting.md](docs/troubleshooting.md) — §8 (429 responses) and §6 (CORS) for configuration guidance.
 
