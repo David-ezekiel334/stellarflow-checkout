@@ -12,6 +12,35 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-19 — chore/demo-escrow-startup-validation
+
+**Changes:**
+- `packages/demo/src/server.ts`: startup guard for the Soroban escrow
+  configuration. When `ESCROW_CONTRACT_ID` is set (non-empty) but
+  `StrKey.isValidContract` rejects it — the `.env.example` placeholder, a
+  truncated ID, or a G-prefixed account address — the server logs a clear error
+  naming the offending value and exits with code 1. Unset remains valid and
+  keeps the existing 503 escrow behaviour. When `ESCROW_CONTRACT_ID` is set
+  and an explicitly configured `SOROBAN_RPC_URL` neither starts with `https://`
+  nor is an `http://localhost` / `http://127.0.0.1` dev endpoint, the server
+  logs a startup warning that signed escrow transactions would travel over an
+  unencrypted transport; an unset URL still falls back to the HTTPS network
+  default. The warning precedes the escrow router's existing fail-fast guard,
+  which still rejects such a URL when the router is constructed — that guard
+  and the router itself are unchanged.
+- `packages/demo/.env.example`: the escrow section now documents both guards
+  and keeps `ESCROW_CONTRACT_ID=CXXXXXXXX…` as an explicit placeholder format
+  that the startup check rejects.
+- `docs/claims-audit.md`: REWORDED row for the demo escrow startup validation
+  (demo app is not under Jest).
+
+**Why:** the demo validated `MERCHANT_ADDRESS` at startup and exited clearly
+when it was missing or still the placeholder, but `ESCROW_CONTRACT_ID` had no
+equivalent check — a developer who kept the placeholder was sent hunting an
+opaque Soroban RPC error at request time instead of a startup message. No
+`--check-config` CLI flag, escrow-router change, or classic checkout startup
+validation is touched.
+
 ### 2026-12-18 — feat/checkout-session-token
 
 **Changes:**

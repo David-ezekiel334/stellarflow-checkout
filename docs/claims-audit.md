@@ -183,6 +183,7 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Demo server `SESSION_STORE=sqlite` wires SQLite session and idempotency stores | packages/demo/.env.example; `packages/demo/src/server.ts` | `packages/demo/src/server.ts` | Demo wiring configured via env; not under Jest. Variable documented in .env.example | REWORDED |
 | Demo server `PRICE_SOURCE=reflector` wires ReflectorPriceSource; missing REFLECTOR_CONTRACT_ID fails fast | packages/demo/.env.example; `packages/demo/src/server.ts` | `packages/demo/src/server.ts` | Demo wiring configured via env; not under Jest. Variable documented in .env.example | REWORDED |
 | Demo server HTTP webhook delivery enabled when WEBHOOK_URL and WEBHOOK_SECRET both set | packages/demo/.env.example; `packages/demo/src/server.ts` | `packages/demo/src/server.ts` | Demo wiring configured via env; not under Jest. Variables documented in .env.example | REWORDED |
+| Demo server exits at startup when a set ESCROW_CONTRACT_ID fails StrKey.isValidContract, and warns when a configured SOROBAN_RPC_URL is non-HTTPS (non-localhost) | packages/demo/.env.example; README.md § Soroban escrow checkout | `packages/demo/src/server.ts` startup guards | Demo startup guards observed by running the server; demo app is not under Jest. Variables documented in .env.example | REWORDED |
 
 ---
 
