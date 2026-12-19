@@ -88,6 +88,7 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Overpayment within tolerance accepted as exact match | ARCHITECTURE.md § Overpayment design | `PaymentProcessor.process` | `accepts overpayment within tolerance as an exact match` | VERIFIED |
 | Non-custodial: server never holds funds, no signing authority | ARCHITECTURE.md § Non-custodial invariant | `checkout-router.ts`, `escrow-router.ts` | `HAPPY PATH: valid signed deposit → 200, status deposited, submitSignedTx called once` | VERIFIED |
 | Horizon cursor persisted; payments during downtime not missed | ARCHITECTURE.md § Cursor persistence | `FileCursorStore` `packages/core/src/horizon-listener.ts` | `records the txHash in the store after a match` | VERIFIED |
+| Stream reconnect resumes from the stored cursor, never rewinding to opts.cursor ('now') | ARCHITECTURE.md § Cursor persistence | `packages/core/src/horizon-listener.ts` `onerror` reconnect | `onerror handler resumes from stored cursor on reconnect, not opts.cursor` | VERIFIED |
 | `release`/`refund` write status before token transfer (checks-effects) | ARCHITECTURE.md § Soroban escrow data flow | `contracts/escrow/src/lib.rs` | `test_release_status_written_before_transfer` | VERIFIED |
 | Auth: only recorded merchant can call `release` | ARCHITECTURE.md § Auth model table | `contracts/escrow/src/lib.rs` | `test_release_requires_merchant_auth_structural` | VERIFIED |
 | Auth: refund by payer only after timeout | ARCHITECTURE.md § Auth model table | `contracts/escrow/src/lib.rs` | `test_payer_refund_before_timeout_fails` | VERIFIED |
@@ -183,6 +184,20 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Demo server `SESSION_STORE=sqlite` wires SQLite session and idempotency stores | packages/demo/.env.example; `packages/demo/src/server.ts` | `packages/demo/src/server.ts` | Demo wiring configured via env; not under Jest. Variable documented in .env.example | REWORDED |
 | Demo server `PRICE_SOURCE=reflector` wires ReflectorPriceSource; missing REFLECTOR_CONTRACT_ID fails fast | packages/demo/.env.example; `packages/demo/src/server.ts` | `packages/demo/src/server.ts` | Demo wiring configured via env; not under Jest. Variable documented in .env.example | REWORDED |
 | Demo server HTTP webhook delivery enabled when WEBHOOK_URL and WEBHOOK_SECRET both set | packages/demo/.env.example; `packages/demo/src/server.ts` | `packages/demo/src/server.ts` | Demo wiring configured via env; not under Jest. Variables documented in .env.example | REWORDED |
+| Demo server exits at startup when a set ESCROW_CONTRACT_ID fails StrKey.isValidContract, and warns when a configured SOROBAN_RPC_URL is non-HTTPS (non-localhost) | packages/demo/.env.example; README.md § Soroban escrow checkout | `packages/demo/src/server.ts` startup guards | Demo startup guards observed by running the server; demo app is not under Jest. Variables documented in .env.example | REWORDED |
+
+---
+
+## packages/widget
+
+| Claim | Source § section | Implementing function/file | Test name | Status |
+|-------|-----------------|---------------------------|-----------|--------|
+| In-browser flow builds the transaction server-side with the customer address | README.md § Embed the widget (in-browser path); widget.js `handleInBrowserPay` | `packages/widget/src/widget.js` `handleInBrowserPay` | `handleInBrowserPay: signs and submits successfully, then sets status to pending` | VERIFIED |
+| In-browser flow signs the server-built XDR via the wallet kit before submitting | README.md § Embed the widget (in-browser path) | `packages/widget/src/widget.js` `handleInBrowserPay` | `handleInBrowserPay: signs and submits successfully, then sets status to pending` | VERIFIED |
+| User cancelling the wallet prompt re-enables the Pay button and skips submission | widget.js `handleInBrowserPay` cancel branch | `packages/widget/src/widget.js` `handleInBrowserPay` | `handleInBrowserPay: user cancels signing, button is re-enabled` | VERIFIED |
+| Submit-endpoint failures render the review_required status and dispatch stellarflow:error | widget.js `handleInBrowserPay` error branch | `packages/widget/src/widget.js` `handleInBrowserPay` | `handleInBrowserPay: submit endpoint returns 400, dispatches stellarflow:error` | VERIFIED |
+| The in-browser flow is a no-op without a connected wallet | widget.js `handleInBrowserPay` guard | `packages/widget/src/widget.js` `handleInBrowserPay` | `handleInBrowserPay: does nothing when no wallet is connected` | VERIFIED |
+| Build-tx endpoint failures surface the error status without prompting the wallet | widget.js `handleInBrowserPay` error branch | `packages/widget/src/widget.js` `handleInBrowserPay` | `handleInBrowserPay: build-tx endpoint returns 404, shows error status` | VERIFIED |
 
 ---
 

@@ -26,6 +26,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import path from 'path';
+import { StrKey } from '@stellar/stellar-sdk';
 import {
   HorizonPaymentListener,
   FileCursorStore,
@@ -61,6 +62,42 @@ if (!MERCHANT_ADDRESS_RAW || MERCHANT_ADDRESS_RAW.startsWith(PLACEHOLDER_PREFIX)
   process.exit(1);
 }
 const MERCHANT_ADDRESS = MERCHANT_ADDRESS_RAW;
+// ─── Soroban escrow configuration guards ─────────────────────────────────────
+//
+// Fail fast on an ESCROW_CONTRACT_ID that is set but not a valid Stellar
+// contract address (C...). Without this check a developer who leaves the
+// .env.example placeholder in place (or pastes a truncated / G-prefixed
+// address) only discovers the mistake as an opaque Soroban RPC failure at
+// request time. Unset is still valid: the escrow routes degrade to 503.
+const ESCROW_CONTRACT_ID = process.env.ESCROW_CONTRACT_ID;
+if (ESCROW_CONTRACT_ID && !StrKey.isValidContract(ESCROW_CONTRACT_ID)) {
+  console.error(
+    'ERROR: ESCROW_CONTRACT_ID is set but is not a valid Stellar contract address (C...).\n' +
+    `  Got: "${ESCROW_CONTRACT_ID}"\n` +
+    '  Deploy the escrow contract (see contracts/escrow/DEPLOY.md) and set its deployed\n' +
+    '  contract ID, or unset ESCROW_CONTRACT_ID to leave the escrow routes disabled (503).',
+  );
+  process.exit(1);
+}
+
+// An explicitly configured Soroban RPC endpoint must be HTTPS — unless it is
+// an explicit localhost dev endpoint. Escrow submissions carry customer-signed
+// transactions, so a plain-HTTP remote endpoint would move them over an
+// unencrypted transport. Unset is fine: the escrow router falls back to the
+// Stellar network default RPC URL, which is always HTTPS.
+const SOROBAN_RPC_URL = process.env.SOROBAN_RPC_URL;
+if (ESCROW_CONTRACT_ID && SOROBAN_RPC_URL) {
+  const isLocalRpc =
+    SOROBAN_RPC_URL.startsWith('http://localhost') ||
+    SOROBAN_RPC_URL.startsWith('http://127.0.0.1');
+  if (!SOROBAN_RPC_URL.startsWith('https://') && !isLocalRpc) {
+    console.warn(
+      '⚠  SOROBAN_RPC_URL is set to a non-HTTPS endpoint while escrow is enabled: ' +
+      `"${SOROBAN_RPC_URL}". Signed escrow transactions would be sent over an ` +
+      'unencrypted transport. Use an https:// endpoint (http://localhost is allowed for local dev).',
+    );
+  }
+}
 const PORT = parseInt(process.env.PORT ?? '3000', 10);
 // SEP-0007 origin_domain — unset by default.
 //

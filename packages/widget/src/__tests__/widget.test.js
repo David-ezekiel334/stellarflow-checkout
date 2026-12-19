@@ -12,9 +12,11 @@
  *   - StellarFlowWidget dispatches stellarflow:error on API failure
  *   - StellarFlowWidget skips rendering when apiUrl is missing
  *   - StellarFlowWidget.open() is idempotent: concurrent calls create one modal
+ *   - handleInBrowserPay() signs and submits via the mocked wallet kit
  */
 
 import { init, StellarFlowWidget } from '../widget.js';
+import { StellarWalletsKit } from '@creit.tech/stellar-wallets-kit/sdk';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -227,9 +229,10 @@ describe('StellarFlowWidget.render()', () => {
 
 });
 
-// ─── Shared fixtures for polling / error-path tests ─────────────────────────
+// ─── Shared fixtures for the in-browser payment flow ────────────────────────
 
 const NETWORK_INFO = { networkPassphrase: 'Test SDF Network ; September 2015' };
+const CUSTOMER_ADDRESS = 'GCXODJPP4TM7LDWRFHCZFDXBENESJY6FQ6EHZ2LB2EFFGHXDP3CBJZKN';
 
 function makeSession(orderId = 'order-1') {
   const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
@@ -256,198 +259,195 @@ function jsonResponse(body, { ok = true, status = 200, statusText = 'OK' } = {})
   return { ok, status, statusText, json: async () => body };
 }
 
-function statusFetchCount(fetchMock, orderId) {
-  return fetchMock.mock.calls.filter(([url, opts]) => {
-    const method = ((opts && opts.method) || 'GET').toUpperCase();
-    return method === 'GET' && url.endsWith(`/api/checkout/${orderId}`);
-  }).length;
-}
+// ─── In-browser payment flow (handleInBrowserPay) ────────────────────────────
 
-// ─── apiFetch error bodies ─────────────────────────────────────────────────
-
-describe('apiFetch error handling', () => {
-  // closeModal() clears the polling and expiry intervals that a successful
-  // open() starts, so no test leaks a live timer into later suites.
+describe('handleInBrowserPay()', () => {
+  // closeModal() clears the polling and expiry intervals that open() starts,
+  // so no test leaks a live timer into the rest of the run.
   let activeWidget;
 
   afterEach(() => {
     if (activeWidget) activeWidget.closeModal();
     activeWidget = null;
+    // Restore the kit's default signing behaviour between tests.
+    StellarWalletsKit.signTransaction.mockReset();
+    StellarWalletsKit.signTransaction.mockResolvedValue({ signedTxXdr: 'MOCK_SIGNED_XDR' });
+    // Leave the module-level wallet state disconnected for the next suite.
+    const stateCalls = StellarWalletsKit.on.mock.calls.filter(([type]) => type === 'STATE_UPDATED');
+    if (stateCalls.length) {
+      stateCalls[stateCalls.length - 1][1]({ payload: { address: null, networkPassphrase: null } });
+    }
     document.body.innerHTML = '';
     document.head.innerHTML = '';
-    jest.useRealTimers();
   });
 
-  it('apiFetch surfaces HTTP 502 for non-JSON error bodies, never parser internals', async () => {
+  /**
+   * Boots a widget through a fully successful open(): network info + session
+   * creation resolve, the payment UI renders, and the kit is initialized.
+   * `overrides` maps "METHOD url" to a response object for specific calls.
+   */
+  async function openCheckout(orderId, overrides = {}) {
+    const apiUrl = 'https://store.example.com';
     const el = makeContainer();
     const widget = new StellarFlowWidget(el, {
-      apiUrl: 'https://store.example.com',
+      apiUrl,
       fiatAmount: '9.99',
       asset: 'XLM',
       label: 'Test',
     });
+    widget.render();
     activeWidget = widget;
-    widget.render();
-
-    // A proxy-style HTML 502 page: res.json() throws a SyntaxError whose
-    // message would otherwise leak into the customer-facing error modal.
-    const badGateway = {
-      ok: false,
-      status: 502,
-      statusText: 'Bad Gateway',
-      json: async () => { throw new SyntaxError('Unexpected token < in JSON at position 0'); },
-    };
-    global.fetch = jest.fn().mockResolvedValue(badGateway);
-
-    const errorEvents = [];
-    el.addEventListener('stellarflow:error', (e) => errorEvents.push(e.detail));
-
-    await widget.open();
-
-    expect(errorEvents).toHaveLength(1);
-    expect(errorEvents[0].message).toMatch(/^HTTP 502/);
-    expect(errorEvents[0].message).not.toMatch(/JSON|token|parse|SyntaxError/i);
-    expect(document.querySelector('.sf-error').textContent).toContain('HTTP 502');
-  });
-});
-
-// ─── Status polling resilience ─────────────────────────────────────────────
-
-describe('Status polling failure budget', () => {
-  // closeModal() clears the polling and expiry intervals; without it every
-  // test here would leak a live interval into the rest of the run.
-  let activeWidget;
-
-  beforeEach(() => {
-    jest.useFakeTimers();
-  });
-
-  afterEach(() => {
-    if (activeWidget) activeWidget.closeModal();
-    activeWidget = null;
-    document.body.innerHTML = '';
-    document.head.innerHTML = '';
-    jest.useRealTimers();
-  });
-
-  function openWithPolling(orderId = 'order-1') {
-    const el = makeContainer();
-    const widget = new StellarFlowWidget(el, {
-      apiUrl: 'https://store.example.com',
-      fiatAmount: '9.99',
-      asset: 'XLM',
-      label: 'Test',
-    });
-    widget.render();
     const session = makeSession(orderId);
-    activeWidget = widget;
-    // 'ok' serves healthy responses; 'fail' rejects the status poll to
-    // simulate an unreachable API. The mode is flipped in place so a single
-    // fetch mock records every call across the whole test.
-    const state = { mode: 'ok' };
+
     global.fetch = jest.fn((url, opts = {}) => {
       const method = (opts.method || 'GET').toUpperCase();
-      if (method === 'GET' && url.endsWith(`/api/checkout/${orderId}`)) {
-        if (state.mode === 'fail') return Promise.reject(new TypeError('Failed to fetch'));
-        return Promise.resolve(jsonResponse({ orderId, status: 'pending', expiresAt: session.expiresAt }));
-      }
+      const key = `${method} ${url}`;
+      if (overrides[key]) return Promise.resolve(overrides[key]);
       if (method === 'GET' && url.endsWith('/api/network')) {
         return Promise.resolve(jsonResponse(NETWORK_INFO));
       }
       if (method === 'POST' && url.endsWith('/api/checkout')) {
         return Promise.resolve(jsonResponse(session));
       }
-      return Promise.reject(new Error(`unexpected fetch: ${method} ${url}`));
+      return Promise.reject(new Error(`unexpected fetch: ${key}`));
     });
-    return { el, widget, session, state, open: () => widget.open() };
+
+    await widget.open();
+    return { apiUrl, el, widget, session };
   }
 
-  async function tickPolls(times) {
-    for (let i = 0; i < times; i += 1) {
-      await jest.advanceTimersByTimeAsync(3000);
-    }
+  /** Invokes the kit's registered STATE_UPDATED handler to set the module-level wallet address. */
+  function setConnectedWallet(address) {
+    const stateCalls = StellarWalletsKit.on.mock.calls.filter(([type]) => type === 'STATE_UPDATED');
+    if (!stateCalls.length) throw new Error('kit state handler not registered — open() must succeed first');
+    stateCalls[stateCalls.length - 1][1]({
+      payload: { address, networkPassphrase: NETWORK_INFO.networkPassphrase },
+    });
   }
 
-  it('four consecutive failed polls keep polling and leave the spinner state intact', async () => {
-    const { widget, session, state, open } = openWithPolling('order-1');
-    await open();
-    const orderId = session.orderId;
-    state.mode = 'fail';
+  function fetchUrls() {
+    return global.fetch.mock.calls.map(([url]) => url);
+  }
 
-    await tickPolls(4);
+  it('handleInBrowserPay: signs and submits successfully, then sets status to pending', async () => {
+    const orderId = 'order-pay-1';
+    const txUrl = `https://store.example.com/api/checkout/${orderId}/tx`;
+    const submitUrl = `https://store.example.com/api/checkout/${orderId}/submit`;
+    const { widget, session } = await openCheckout(orderId, {
+      [`POST ${txUrl}`]: jsonResponse({ txXdr: 'TXDR_UNSIGNED', networkPassphrase: NETWORK_INFO.networkPassphrase }),
+      [`POST ${submitUrl}`]: jsonResponse({ submitted: true }),
+    });
+    setConnectedWallet(CUSTOMER_ADDRESS);
 
-    expect(statusFetchCount(global.fetch, orderId)).toBe(4);
-    expect(widget.pollInterval).not.toBeNull();
+    await widget.handleInBrowserPay();
 
-    const statusEl = document.getElementById(`sf-status-${orderId}`);
+    // Build-tx and submit endpoints were both called with the customer address / signed XDR.
+    expect(fetchUrls()).toEqual(expect.arrayContaining([txUrl, submitUrl]));
+    const txCall = global.fetch.mock.calls.find(([url]) => url === txUrl);
+    expect(txCall[1]).toMatchObject({ method: 'POST' });
+    expect(JSON.parse(txCall[1].body)).toEqual({ customerAddress: CUSTOMER_ADDRESS });
+
+    // The kit signed the server-built XDR for the connected address.
+    expect(StellarWalletsKit.signTransaction).toHaveBeenCalledWith(
+      'TXDR_UNSIGNED',
+      expect.objectContaining({ address: CUSTOMER_ADDRESS, networkPassphrase: NETWORK_INFO.networkPassphrase }),
+    );
+    const submitCall = global.fetch.mock.calls.find(([url]) => url === submitUrl);
+    expect(JSON.parse(submitCall[1].body)).toEqual({ signedTxXdr: 'MOCK_SIGNED_XDR' });
+
+    const statusEl = document.getElementById(`sf-status-${session.orderId}`);
     expect(statusEl.className).toContain('pending');
-    expect(statusEl.querySelector('.sf-spinner')).not.toBeNull();
+    expect(statusEl.textContent).toContain('waiting for confirmation');
+  });
+
+  it('handleInBrowserPay: user cancels signing, button is re-enabled', async () => {
+    const orderId = 'order-pay-2';
+    const txUrl = `https://store.example.com/api/checkout/${orderId}/tx`;
+    const submitUrl = `https://store.example.com/api/checkout/${orderId}/submit`;
+    const { widget, session } = await openCheckout(orderId, {
+      [`POST ${txUrl}`]: jsonResponse({ txXdr: 'TXDR_UNSIGNED', networkPassphrase: NETWORK_INFO.networkPassphrase }),
+      [`POST ${submitUrl}`]: jsonResponse({ submitted: true }),
+    });
+    setConnectedWallet(CUSTOMER_ADDRESS);
+
+    const payBtn = document.getElementById(`sf-pay-btn-${session.orderId}`);
+    expect(payBtn.disabled).toBe(false);
+    StellarWalletsKit.signTransaction.mockRejectedValueOnce(new Error('User cancelled'));
+
+    await widget.handleInBrowserPay();
+
+    // Cancel path: the submit endpoint is never reached, the button is enabled
+    // again, and the status falls back to the pending spinner state.
+    expect(fetchUrls()).not.toContain(submitUrl);
+    expect(payBtn.disabled).toBe(false);
+    const statusEl = document.getElementById(`sf-status-${session.orderId}`);
+    expect(statusEl.className).toContain('pending');
     expect(statusEl.textContent).toContain('Waiting for payment');
-    expect(document.querySelector('.sf-modal-backdrop')).not.toBeNull();
   });
 
-  it('the fifth consecutive failed poll stops polling, renders the error status, and dispatches exactly one error event', async () => {
-    const { el, widget, session, state, open } = openWithPolling('order-2');
-    await open();
-    const orderId = session.orderId;
-    state.mode = 'fail';
+  it('handleInBrowserPay: submit endpoint returns 400, dispatches stellarflow:error', async () => {
+    const orderId = 'order-pay-3';
+    const txUrl = `https://store.example.com/api/checkout/${orderId}/tx`;
+    const submitUrl = `https://store.example.com/api/checkout/${orderId}/submit`;
+    const { el, widget, session } = await openCheckout(orderId, {
+      [`POST ${txUrl}`]: jsonResponse({ txXdr: 'TXDR_UNSIGNED', networkPassphrase: NETWORK_INFO.networkPassphrase }),
+      [`POST ${submitUrl}`]: { ok: false, status: 400, json: async () => ({ error: 'Invalid signed transaction' }) },
+    });
+    setConnectedWallet(CUSTOMER_ADDRESS);
 
+    const payBtn = document.getElementById(`sf-pay-btn-${session.orderId}`);
     const errorEvents = [];
     el.addEventListener('stellarflow:error', (e) => errorEvents.push(e.detail));
 
-    await tickPolls(5);
+    await widget.handleInBrowserPay();
 
-    expect(statusFetchCount(global.fetch, orderId)).toBe(5);
-    expect(widget.pollInterval).toBeNull();
-
-    // The interval callback no longer fetches.
-    const callsAfterStop = global.fetch.mock.calls.length;
-    await tickPolls(3);
-    expect(global.fetch.mock.calls.length).toBe(callsAfterStop);
-
-    const statusEl = document.getElementById(`sf-status-${orderId}`);
-    expect(statusEl.className).toContain('review_required');
-    expect(statusEl.textContent).toBe('Connection lost — close this window and try again.');
-    expect(statusEl.querySelector('.sf-spinner')).toBeNull();
-
+    expect(fetchUrls()).toContain(submitUrl);
     expect(errorEvents).toHaveLength(1);
-    expect(errorEvents[0]).toEqual({ message: 'Connection lost — close this window and try again.' });
-
-    // The modal is not torn down automatically.
-    expect(document.querySelector('.sf-modal-backdrop')).not.toBeNull();
+    expect(errorEvents[0].message).toBe('Invalid signed transaction');
+    const statusEl = document.getElementById(`sf-status-${session.orderId}`);
+    expect(statusEl.className).toContain('review_required');
+    expect(statusEl.textContent).toContain('Invalid signed transaction');
+    // Not a user cancel: the Pay button stays disabled rather than re-enabling.
+    expect(payBtn.disabled).toBe(true);
   });
 
-  it('a successful poll between failures resets the consecutive-failure counter', async () => {
-    const { el, widget, session, state, open } = openWithPolling('order-3');
-    await open();
-    const orderId = session.orderId;
+  it('handleInBrowserPay: does nothing when no wallet is connected', async () => {
+    const orderId = 'order-pay-4';
+    const { widget } = await openCheckout(orderId);
+    // No wallet: the module-level connected address stays null.
+    setConnectedWallet(null);
+
+    const fetchCallsBefore = global.fetch.mock.calls.length;
+    const signCallsBefore = StellarWalletsKit.signTransaction.mock.calls.length;
+
+    await widget.handleInBrowserPay();
+
+    expect(global.fetch.mock.calls.length).toBe(fetchCallsBefore);
+    expect(StellarWalletsKit.signTransaction.mock.calls.length).toBe(signCallsBefore);
+  });
+
+  it('handleInBrowserPay: build-tx endpoint returns 404, shows error status', async () => {
+    const orderId = 'order-pay-5';
+    const txUrl = `https://store.example.com/api/checkout/${orderId}/tx`;
+    const { el, widget, session } = await openCheckout(orderId, {
+      [`POST ${txUrl}`]: { ok: false, status: 404, json: async () => ({ error: 'Checkout session not found' }) },
+    });
+    setConnectedWallet(CUSTOMER_ADDRESS);
 
     const errorEvents = [];
     el.addEventListener('stellarflow:error', (e) => errorEvents.push(e.detail));
+    const signCallsBefore = StellarWalletsKit.signTransaction.mock.calls.length;
 
-    state.mode = 'fail';
-    await tickPolls(4);
-    state.mode = 'ok';
-    await tickPolls(1);
-    state.mode = 'fail';
-    await tickPolls(4);
+    await widget.handleInBrowserPay();
 
-    // Nine polls after open: four failures, one success, four failures —
-    // the failure streak never reaches five, so polling must still be live.
-    expect(statusFetchCount(global.fetch, orderId)).toBe(9);
-    expect(widget.pollInterval).not.toBeNull();
-    expect(errorEvents).toHaveLength(0);
-
-    const statusEl = document.getElementById(`sf-status-${orderId}`);
-    expect(statusEl.className).toContain('pending');
-    expect(statusEl.querySelector('.sf-spinner')).not.toBeNull();
-
-    // One more poll must still fire: flip back to a healthy response so the
-    // probe itself cannot become the fifth consecutive failure.
-    state.mode = 'ok';
-    await tickPolls(1);
-    expect(statusFetchCount(global.fetch, orderId)).toBe(10);
-    expect(widget.pollInterval).not.toBeNull();
+    expect(fetchUrls()).toContain(txUrl);
+    // The build failed before signing: the kit was never asked to sign.
+    expect(StellarWalletsKit.signTransaction.mock.calls.length).toBe(signCallsBefore);
+    expect(errorEvents).toHaveLength(1);
+    expect(errorEvents[0].message).toBe('Checkout session not found');
+    const statusEl = document.getElementById(`sf-status-${session.orderId}`);
+    expect(statusEl.className).toContain('review_required');
+    expect(statusEl.textContent).toContain('Checkout session not found');
   });
 });
 

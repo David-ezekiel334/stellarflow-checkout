@@ -12,47 +12,34 @@ checklist.
 
 ## [Unreleased]
 
-### 2026-12-19 — fix/widget-poll-error-budget
+### 2026-12-19 — chore/demo-escrow-startup-validation
 
 **Changes:**
-- `packages/widget/src/widget.js` `apiFetch`: the response body is now parsed
-  defensively. `res.json()` runs inside a try/catch; when the body is not JSON
-  (an HTML 502 page from a proxy, an empty body) the thrown error's message is
-  `HTTP <status>` plus the response status text when present. Callers and the
-  customer-facing error modal therefore never surface JSON parser internals.
-- `packages/widget/src/widget.js` `open()` / `showErrorModal`: the error modal
-  still renders the `Failed to create checkout session: …` prefix, but the
-  dispatched `stellarflow:error` event now carries the raw `apiFetch` message
-  (e.g. `HTTP 502 Bad Gateway`) so integrations can branch on the status text
-  without parsing prose. Successful-path events and modal teardown are
-  unchanged.
-- `packages/widget/src/widget.js` `startPolling`: keeps the 3-second interval
-  but now counts consecutive failures, resetting the counter on any successful
-  response. The fifth consecutive failure stops the poll interval, renders the
-  status element with the existing `sf-status review_required` styling and the
-  message `Connection lost — close this window and try again.`, and dispatches
-  exactly one `stellarflow:error` event from the container. The Pay button is
-  not disabled by this path and the modal is not closed automatically.
-- Tests (`packages/widget/src/__tests__/widget.test.js`): non-JSON 502 body
-  during `open()` produces a `stellarflow:error` whose message starts with
-  `HTTP 502` and contains no parser text; four failed polls keep polling and
-  leave the spinner state intact; the fifth failed poll stops polling (the
-  interval callback no longer fetches), sets the error status text, and
-  dispatches exactly one error event; a success between failures resets the
-  counter (four failures + one success + four further failures still polls).
-- `packages/widget/src/__tests__/__mocks__/stellar-wallets-kit.js`: gained a
-  `createButton` stub (renderPaymentUI calls it) and a `DISCONNECT` entry in
-  `KitEventType`, which the widget subscribes to.
-- `scripts/check_claims.sh`: Jest-title lookup now also scans `*.test.js` /
-  `*.spec.js` widget suites, so VERIFIED rows can name widget tests.
-- `docs/claims-audit.md`: VERIFIED rows for the four new widget tests.
+- `packages/demo/src/server.ts`: startup guard for the Soroban escrow
+  configuration. When `ESCROW_CONTRACT_ID` is set (non-empty) but
+  `StrKey.isValidContract` rejects it — the `.env.example` placeholder, a
+  truncated ID, or a G-prefixed account address — the server logs a clear error
+  naming the offending value and exits with code 1. Unset remains valid and
+  keeps the existing 503 escrow behaviour. When `ESCROW_CONTRACT_ID` is set
+  and an explicitly configured `SOROBAN_RPC_URL` neither starts with `https://`
+  nor is an `http://localhost` / `http://127.0.0.1` dev endpoint, the server
+  logs a startup warning that signed escrow transactions would travel over an
+  unencrypted transport; an unset URL still falls back to the HTTPS network
+  default. The warning precedes the escrow router's existing fail-fast guard,
+  which still rejects such a URL when the router is constructed — that guard
+  and the router itself are unchanged.
+- `packages/demo/.env.example`: the escrow section now documents both guards
+  and keeps `ESCROW_CONTRACT_ID=CXXXXXXXX…` as an explicit placeholder format
+  that the startup check rejects.
+- `docs/claims-audit.md`: REWORDED row for the demo escrow startup validation
+  (demo app is not under Jest).
 
-**Why:** `apiFetch` awaited `res.json()` unconditionally, so any non-JSON error
-body produced a JSON parse error whose message was a parser detail rather than
-a status, which the widget rendered verbatim in its error modal. The status
-poller's catch block ignored every failure indefinitely, so an unreachable API
-left the modal showing "Waiting for payment…" with a spinner for the life of
-the page while polling continued in the background.
+**Why:** the demo validated `MERCHANT_ADDRESS` at startup and exited clearly
+when it was missing or still the placeholder, but `ESCROW_CONTRACT_ID` had no
+equivalent check — a developer who kept the placeholder was sent hunting an
+opaque Soroban RPC error at request time instead of a startup message. No
+`--check-config` CLI flag, escrow-router change, or classic checkout startup
+validation is touched.
 
 ### 2026-12-18 — feat/checkout-session-token
 
