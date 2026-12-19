@@ -186,6 +186,19 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 
 ---
 
+## packages/widget
+
+| Claim | Source § section | Implementing function/file | Test name | Status |
+|-------|-----------------|---------------------------|-----------|--------|
+| In-browser flow builds the transaction server-side with the customer address | README.md § Embed the widget (in-browser path); widget.js `handleInBrowserPay` | `packages/widget/src/widget.js` `handleInBrowserPay` | `handleInBrowserPay: signs and submits successfully, then sets status to pending` | VERIFIED |
+| In-browser flow signs the server-built XDR via the wallet kit before submitting | README.md § Embed the widget (in-browser path) | `packages/widget/src/widget.js` `handleInBrowserPay` | `handleInBrowserPay: signs and submits successfully, then sets status to pending` | VERIFIED |
+| User cancelling the wallet prompt re-enables the Pay button and skips submission | widget.js `handleInBrowserPay` cancel branch | `packages/widget/src/widget.js` `handleInBrowserPay` | `handleInBrowserPay: user cancels signing, button is re-enabled` | VERIFIED |
+| Submit-endpoint failures render the review_required status and dispatch stellarflow:error | widget.js `handleInBrowserPay` error branch | `packages/widget/src/widget.js` `handleInBrowserPay` | `handleInBrowserPay: submit endpoint returns 400, dispatches stellarflow:error` | VERIFIED |
+| The in-browser flow is a no-op without a connected wallet | widget.js `handleInBrowserPay` guard | `packages/widget/src/widget.js` `handleInBrowserPay` | `handleInBrowserPay: does nothing when no wallet is connected` | VERIFIED |
+| Build-tx endpoint failures surface the error status without prompting the wallet | widget.js `handleInBrowserPay` error branch | `packages/widget/src/widget.js` `handleInBrowserPay` | `handleInBrowserPay: build-tx endpoint returns 404, shows error status` | VERIFIED |
+
+---
+
 ## packages/react
 
 | Claim | Source § section | Implementing function/file | Test name | Status |

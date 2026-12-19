@@ -12,6 +12,36 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-19 — test/widget-inbrowser-pay-coverage
+
+**Changes:**
+- `packages/widget/src/__tests__/widget.test.js`: new
+  `handleInBrowserPay()` suite with five tests — successful build/sign/submit
+  then pending status; user-cancelled signing re-enables the Pay button and
+  never reaches the submit endpoint; a 400 from the submit endpoint renders the
+  review_required status and dispatches `stellarflow:error`; a missing wallet
+  connection makes the method a no-op (no fetch, no signing); a 404 from the
+  build-tx endpoint renders the error status and dispatches
+  `stellarflow:error` without asking the kit to sign. Each test boots the
+  widget through a fully successful `open()` (mocked `/api/network` and
+  `POST /api/checkout`), then flips individual fetch calls and the kit mock
+  for the branch under test; the wallet connection is driven through the kit
+  mock's registered STATE_UPDATED handler, mirroring production wiring.
+- `packages/widget/src/__tests__/__mocks__/stellar-wallets-kit.js`: gained a
+  `createButton` stub (`renderPaymentUI` inserts the kit's Web Component into
+  the modal) and a `DISCONNECT` entry in `KitEventType`, which the widget
+  subscribes to. No widget source changes were needed.
+- `scripts/check_claims.sh`: Jest-title lookup now also scans `*.test.js` /
+  `*.spec.js` widget suites, so VERIFIED rows can name widget tests.
+- `docs/claims-audit.md`: VERIFIED rows naming the five new tests.
+
+**Why:** the suite's header comment listed init discovery, button rendering,
+`stellarflow:error` on API failure, and missing `data-api-url` as its entire
+scope, while `handleInBrowserPay()` — POST /tx, kit signing, POST /submit,
+plus cancel and error branches — had zero coverage despite being the widget's
+most complex path. No bug surfaced while testing it, so `widget.js` itself is
+untouched on this branch.
+
 ### 2026-12-18 — feat/checkout-session-token
 
 **Changes:**
