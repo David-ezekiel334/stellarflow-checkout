@@ -12,6 +12,20 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-21 — fix/order-id-restart-124
+
+**Changes:**
+- `packages/server/src/session-manager.ts`: added `nextOrderId(): Promise<bigint>` to the `SessionStore` interface. `InMemorySessionStore` moves its private `orderIdCounter` field here and implements `nextOrderId()` with the same in-process incrementing semantics. `SessionManager.createSession()` now calls `await this.store.nextOrderId()` instead of the removed private `nextOrderId()` method on the manager, so the store is always the authority on what the next ID is.
+- `packages/server/src/sqlite-store.ts`: `SqliteSessionStore` implements `nextOrderId()`. The constructor seeds an in-process `orderIdCounter` from `MAX(CAST(order_id AS INTEGER))` read once on open, then increments it in-process on each call, so a process restart always continues above the highest ID already persisted. `create()` changed from `INSERT OR REPLACE INTO sessions` to `INSERT INTO sessions`, so a duplicate `order_id` raises a SQLite constraint error instead of silently overwriting the earlier row.
+- `packages/server/src/__tests__/sqlite-store.test.ts`: added `describe('SqliteSessionStore — nextOrderId and restart simulation')` with tests for: fresh empty store returns 1n; successive calls advance; a manager over a file already holding IDs 1–3 assigns 4 as the next ID; a session created before reopen is still returned by the second instance; creating a session whose ID already exists throws instead of overwriting.
+- `packages/server/src/__tests__/session-manager.test.ts`: added test proving that a manager whose store's `nextOrderId()` starts at 100 assigns 100 as the next session orderId.
+
+**Why:** `SessionManager` kept `orderIdCounter = 1n` in-process. With `SqliteSessionStore` as the backing store a process restart restarted the counter at 1 while the database still held the previous rows. `INSERT OR REPLACE` meant the collision was silent — the old session was erased and the new one inherited its `orderId`, which is also the `MEMO_ID`, so a payment for a pre-restart session could be matched against the fresh one that reused its id.
+
+**Tests:** `npm run lint`, `npm run typecheck`, `npm test` pass.
+
+closes #124
+
 ### 2026-12-19 — ci/widget-build-sri-verification
 
 **Changes:**

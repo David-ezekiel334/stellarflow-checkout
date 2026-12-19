@@ -132,6 +132,18 @@ describe('SessionManager.createSession', () => {
     expect(s3.orderId).toBe(3n);
   });
 
+  it('uses the orderId returned by the store nextOrderId()', async () => {
+    // A store whose nextOrderId() starts at a high value: manager must use it
+    const store = new InMemorySessionStore();
+    // Advance the counter by pre-creating sessions so orderId counter reaches 100
+    for (let i = 1n; i < 100n; i++) {
+      await store.nextOrderId();
+    }
+    const manager = new SessionManager(store);
+    const s = await createSession(manager);
+    expect(s.orderId).toBe(100n);
+  });
+
   it('sets status to pending', async () => {
     const { manager } = makeManager();
     const s = await createSession(manager);

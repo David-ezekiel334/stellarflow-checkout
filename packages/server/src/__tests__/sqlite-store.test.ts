@@ -159,6 +159,74 @@ describe('SqliteSessionStore', () => {
   });
 });
 
+// ─── SqliteSessionStore — nextOrderId and restart simulation ─────────────────
+
+describe('SqliteSessionStore — nextOrderId', () => {
+  it('returns 1n for a fresh empty store', async () => {
+    const store = new SqliteSessionStore(':memory:');
+    expect(await store.nextOrderId()).toBe(1n);
+    store.close();
+  });
+
+  it('advances on successive calls', async () => {
+    const store = new SqliteSessionStore(':memory:');
+    expect(await store.nextOrderId()).toBe(1n);
+    expect(await store.nextOrderId()).toBe(2n);
+    expect(await store.nextOrderId()).toBe(3n);
+    store.close();
+  });
+
+  it('a manager over a file with order ids 1–3 assigns 4 as the next order id', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-restart-'));
+    const dbPath = path.join(dir, 'sessions.db');
+    try {
+      // First instance: create sessions with ids 1, 2, 3
+      const first = new SqliteSessionStore(dbPath);
+      await first.create(makeSession(1n));
+      await first.create(makeSession(2n));
+      await first.create(makeSession(3n));
+      first.close();
+
+      // Second instance simulates a process restart
+      const second = new SqliteSessionStore(dbPath);
+      const nextId = await second.nextOrderId();
+      expect(nextId).toBe(4n);
+      second.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a session created before reopen is still returned by the second instance (restart simulation)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-restart-'));
+    const dbPath = path.join(dir, 'sessions.db');
+    try {
+      const first = new SqliteSessionStore(dbPath);
+      await first.create(makeSession(1n, { label: 'Pre-restart order' }));
+      first.close();
+
+      // Second instance simulates a process restart
+      const second = new SqliteSessionStore(dbPath);
+      const retrieved = await second.get(1n);
+      expect(retrieved).not.toBeNull();
+      expect(retrieved!.label).toBe('Pre-restart order');
+      second.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('creating a session whose id already exists throws instead of overwriting', async () => {
+    const store = new SqliteSessionStore(':memory:');
+    await store.create(makeSession(1n, { label: 'Original' }));
+    // Attempting to insert with the same order_id must throw (plain INSERT, no OR REPLACE)
+    await expect(store.create(makeSession(1n, { label: 'Overwrite attempt' }))).rejects.toThrow();
+    // The original row must be intact
+    expect((await store.get(1n))!.label).toBe('Original');
+    store.close();
+  });
+});
+
 // ─── SqliteIdempotencyStore ───────────────────────────────────────────────────
 
 describe('SqliteIdempotencyStore', () => {

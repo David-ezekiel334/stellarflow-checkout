@@ -16,6 +16,8 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 
 | Claim | Source § section | Implementing function/file | Test name | Status |
 |-------|-----------------|---------------------------|-----------|--------|
+| A manager over a sqlite file holding order ids 1–3 assigns 4 as the next order id; process restart does not reissue stored ids | README.md § Server-side integration | `SqliteSessionStore.nextOrderId` / `session-manager.ts` | `a manager over a file with order ids 1–3 assigns 4 as the next order id` | VERIFIED |
+| Creating a session whose id already exists in the sqlite store throws instead of overwriting the stored row | README.md § Server-side integration | `SqliteSessionStore.create` | `creating a session whose id already exists throws instead of overwriting` | VERIFIED |
 | Funds flow directly from customer wallet to merchant — server holds no key (classic) | README.md § Security model | `checkout-router.ts` `validateSignedTx` | `returns 400 when XDR destination does not match session` | VERIFIED |
 | Payer signs the deposit; server never holds a private key (escrow) | README.md § Escrow trust model | `escrow-router.ts` `POST /api/escrow/:id/submit` | `HAPPY PATH: valid signed deposit → 200, status deposited, submitSignedTx called once` | VERIFIED |
 | XDR validate arg[1] merchant == session.merchantAddress (deposit) | README.md § Escrow trust model check 9 | `escrow-router.ts` `validateDepositArgs` | `400 + not submitted when arg[1] merchant is wrong` | VERIFIED |

@@ -28,6 +28,13 @@ import { randomBytes } from 'crypto';
 // ─── Store interface ──────────────────────────────────────────────────────────
 
 export interface SessionStore {
+  /**
+   * Return the next available order ID, advancing whatever internal counter
+   * the store maintains. For persistent stores (e.g. SQLite) the counter must
+   * be seeded from the highest already-stored ID on construction so that a
+   * process restart never re-issues an ID that is already in the database.
+   */
+  nextOrderId(): Promise<bigint>;
   create(session: CheckoutSession): Promise<void>;
   get(orderId: bigint): Promise<CheckoutSession | null>;
   updateStatus(orderId: bigint, status: PaymentStatus): Promise<void>;
@@ -36,6 +43,11 @@ export interface SessionStore {
 
 export class InMemorySessionStore implements SessionStore {
   private readonly sessions = new Map<bigint, CheckoutSession>();
+  private orderIdCounter = 1n;
+
+  async nextOrderId(): Promise<bigint> {
+    return this.orderIdCounter++;
+  }
 
   async create(session: CheckoutSession): Promise<void> {
     this.sessions.set(session.orderId, { ...session });
@@ -86,7 +98,6 @@ export interface CreateSessionInput {
 export class SessionManager {
   private readonly store: SessionStore;
   private readonly webhookHandlers: WebhookHandler[] = [];
-  private orderIdCounter = 1n;
 
   constructor(store: SessionStore) {
     this.store = store;
@@ -103,7 +114,7 @@ export class SessionManager {
    * Create a new checkout session. Assigns a unique numeric orderId.
    */
   async createSession(input: CreateSessionInput): Promise<CheckoutSession> {
-    const orderId = this.nextOrderId();
+    const orderId = await this.store.nextOrderId();
     const session: CheckoutSession = {
       orderId,
       label: input.label ?? `Order #${orderId}`,
@@ -214,9 +225,5 @@ export class SessionManager {
     for (const handler of this.webhookHandlers) {
       await Promise.resolve(handler(event));
     }
-  }
-
-  private nextOrderId(): bigint {
-    return this.orderIdCounter++;
   }
 }

@@ -48,6 +48,7 @@ import type { CheckoutSession, PaymentStatus, Asset, StellarNetwork } from '@ste
  */
 export class SqliteSessionStore implements SessionStore {
   private readonly db: Database.Database;
+  private orderIdCounter: bigint;
 
   constructor(dbPath: string) {
     this.db = new Database(dbPath);
@@ -66,6 +67,10 @@ export class SqliteSessionStore implements SessionStore {
       )
     `);
     this.migrateSessionTokenColumn();
+    // Seed the in-process counter from the highest stored order_id so that a
+    // process restart never re-issues an ID already in the database.
+    const row = this.db.prepare('SELECT MAX(CAST(order_id AS INTEGER)) AS max_id FROM sessions').get() as { max_id: number | null };
+    this.orderIdCounter = row.max_id !== null ? BigInt(row.max_id) + 1n : 1n;
   }
 
   /**
@@ -83,10 +88,14 @@ export class SqliteSessionStore implements SessionStore {
     }
   }
 
+  async nextOrderId(): Promise<bigint> {
+    return this.orderIdCounter++;
+  }
+
   async create(session: CheckoutSession): Promise<void> {
     const issuer = session.asset.code === 'USDC' ? (session.asset as { code: 'USDC'; issuer: string }).issuer : null;
     this.db.prepare(`
-      INSERT OR REPLACE INTO sessions
+      INSERT INTO sessions
         (order_id, label, asset_code, asset_issuer, amount, destination, expires_at, status, network, session_token)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
