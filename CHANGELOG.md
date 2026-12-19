@@ -12,6 +12,19 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-21 — fix/review-status-passthrough-125
+
+**Changes:**
+- `packages/server/src/session-manager.ts`: `markReviewRequired()` now calls `store.updateStatus(orderId, status)` for the `review_required`, `underpayment`, and `wrong_asset` inputs rather than always writing `review_required`. The `expired` variant still maps to `review_required` in the store, since the matcher never produces an `'expired'` payment status — that transition is owned by the sweep / GET endpoint expiry path. Webhook selection (which event type fires per input) is unchanged.
+- `packages/server/src/__tests__/session-manager.test.ts`: the existing `transitions status to review_required` test is replaced with per-input assertions: `transitions status to wrong_asset for wrong_asset input`, `transitions status to underpayment for underpayment input`, `transitions status to review_required for review_required input`, and `stores review_required for expired input (not expired status)`.
+- `packages/server/src/__tests__/checkout-router.test.ts`: added two GET endpoint tests proving the status endpoint returns `underpayment` and `wrong_asset` verbatim rather than collapsing both to `review_required`.
+
+**Why:** The matcher reports `underpayment` and `wrong_asset` as distinct outcomes, the `PaymentStatus` union declares both values, and the README's status list documents them to polling clients, but `markReviewRequired()` wrote `review_required` for every review-class result. A merchant polling `GET /api/checkout/:orderId` could not distinguish an underpayment from a wrong-asset payment without subscribing to webhooks, and two documented statuses never appeared on the wire. The widget already had `case 'underpayment':` / `case 'wrong_asset':` branches for these statuses — this fix makes the server emit them.
+
+**Tests:** `npm run lint`, `npm run typecheck`, `npm test` pass.
+
+closes #125
+
 ### 2026-12-19 — ci/widget-build-sri-verification
 
 **Changes:**

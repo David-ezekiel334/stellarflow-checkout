@@ -375,6 +375,36 @@ describe('GET /api/checkout/:orderId', () => {
     expect(res.body.status).toBe('paid');
   });
 
+  it('GET /:orderId returns underpayment status verbatim when session is underpayment', async () => {
+    const { app, manager } = buildApp();
+
+    const create = await request(app)
+      .post('/api/checkout')
+      .send({ fiatAmount: 10, assetCode: 'XLM' })
+      .expect(201);
+
+    const orderId = BigInt(create.body.orderId);
+    await manager.markReviewRequired(orderId, 'fakehash', 'sent 50, expected 100', 'underpayment');
+
+    const res = await request(app).get(`/api/checkout/${create.body.orderId}`).expect(200);
+    expect(res.body.status).toBe('underpayment');
+  });
+
+  it('GET /:orderId returns wrong_asset status verbatim when session is wrong_asset', async () => {
+    const { app, manager } = buildApp();
+
+    const create = await request(app)
+      .post('/api/checkout')
+      .send({ fiatAmount: 10, assetCode: 'XLM' })
+      .expect(201);
+
+    const orderId = BigInt(create.body.orderId);
+    await manager.markReviewRequired(orderId, 'fakehash', 'wrong asset sent', 'wrong_asset');
+
+    const res = await request(app).get(`/api/checkout/${create.body.orderId}`).expect(200);
+    expect(res.body.status).toBe('wrong_asset');
+  });
+
   it('GET /:orderId transitions submitting→expired after expiresAt', async () => {
     const { store, app } = buildApp();
 
