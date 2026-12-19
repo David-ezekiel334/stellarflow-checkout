@@ -218,8 +218,15 @@ export class SessionManager {
   }
 
   private async fireWebhook(event: WebhookEvent): Promise<void> {
-    for (const handler of this.webhookHandlers) {
-      await Promise.resolve(handler(event));
+    for (let i = 0; i < this.webhookHandlers.length; i++) {
+      try {
+        await Promise.resolve(this.webhookHandlers[i](event));
+      } catch (err) {
+        console.error(
+          `[session-manager] webhook handler ${i} threw for event type "${event.type}":`,
+          err,
+        );
+      }
     }
   }
 
