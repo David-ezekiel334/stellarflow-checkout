@@ -52,17 +52,56 @@ export class PaymentProcessor {
       return;
     }
 
-    // Process pending and submitting sessions.
+    // Process pending, submitting, and expired sessions.
     // 'submitting' means the tx was sent to Horizon via the in-browser path and
-    // we are waiting for the SSE listener to confirm it on-chain. We must still
-    // run the matcher so the session can be marked paid when the event arrives.
-    if (session.status !== 'pending' && session.status !== 'submitting') {
+    // we are waiting for the SSE listener to confirm it on-chain.
+    // 'expired' sessions are processed to surface late payments for merchant review:
+    // the session status stays expired; the matcher result fires a webhook so the
+    // merchant always learns that money arrived for a closed quote.
+    if (
+      session.status !== 'pending' &&
+      session.status !== 'submitting' &&
+      session.status !== 'expired'
+    ) {
       return;
     }
 
     const result = await matchPayment(session, event, this.store, Date.now(), {
       amountToleranceStroops: this.toleranceStroops,
     });
+
+    // For expired sessions: surface the payment outcome via webhook but do NOT
+    // change the stored status — the merchant must decide manually what to do
+    // with funds that arrived after the quote window closed.
+    if (session.status === 'expired') {
+      if (result.matched || result.status === 'overpaid') {
+        // A matched or overpaid late payment fires a review webhook so the merchant
+        // knows money arrived. We use fireReviewWebhookOnly to fire the webhook without
+        // touching the status (the status stays expired in the store).
+        // We pass the idempotency guard implicitly: matchPayment already checked the
+        // txHash against the idempotency store, so duplicates are filtered before here.
+        await this.sessionManager.fireReviewWebhookOnly(
+          session.orderId,
+          event.txHash,
+          result.matched ? 'late payment: arrived after quote expiry' : result.reason,
+          'review_required',
+        );
+      } else if (
+        result.status === 'review_required' ||
+        result.status === 'underpayment' ||
+        result.status === 'wrong_asset'
+      ) {
+        await this.sessionManager.fireReviewWebhookOnly(
+          session.orderId,
+          event.txHash,
+          result.reason,
+          result.status,
+        );
+      }
+      // For 'pending' results (memo mismatch, duplicate, destination mismatch),
+      // we do nothing — not our payment.
+      return;
+    }
 
     if (result.matched) {
       await this.sessionManager.markPaid(session.orderId, event.txHash);

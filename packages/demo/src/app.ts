@@ -252,7 +252,7 @@ export function buildDemoApp(config: DemoConfig, deps: DemoAppDeps = {}): DemoAp
     const sessions = await sessionManager.listSessions();
     const now = Date.now();
     for (const s of sessions) {
-      if (s.status === 'submitting' && now > s.expiresAt) {
+      if ((s.status === 'pending' || s.status === 'submitting') && now > s.expiresAt) {
         await sessionManager.updateStatus(s.orderId, 'expired');
       }
     }

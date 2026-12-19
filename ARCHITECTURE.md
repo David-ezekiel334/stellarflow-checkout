@@ -197,18 +197,13 @@ These gaps are real but are not blockers for the MVP testnet demo. They are trac
 
 ### Gap 1 — Stuck-session expiry transition
 
-**Problem:** A session stuck in `submitting` status past its `expiresAt` timestamp stays `submitting` forever. It should transition to `expired` so the merchant and customer get a clear signal.
+**Status: Resolved (issue #90).** Both `pending` and `submitting` sessions are now transitioned to `expired` by two paths:
 
-**Current behaviour:** The `/checkout/:orderId` GET endpoint returns `status: submitting` even after `expiresAt` has passed.
+1. **On read:** `GET /api/checkout/:orderId` checks both `pending` and `submitting` statuses against `expiresAt` and transitions them to `expired` before returning the response. This gives polling clients (widget, merchant dashboard) a definitive terminal state.
 
-**Minimal fix (post-MVP):** In the GET handler, add a check before returning:
-```ts
-if (session.status === 'submitting' && Date.now() > session.expiresAt) {
-  await sessionManager.updateStatus(session.orderId, 'expired');
-  session = { ...session, status: 'expired' };
-}
-```
-A more complete fix also stores the `txHash` on the session at submission time and queries Horizon for it before deciding whether to expire or mark paid — this handles the case where the transaction actually landed but the server never received the SSE confirmation.
+2. **Background sweep:** The demo server `setInterval` sweep in `packages/demo/src/app.ts` now also transitions `pending` sessions (not just `submitting`) to `expired` when `expiresAt` has passed. Sessions that are never queried via GET are still expired within one sweep interval.
+
+**Late-payment handling (also resolved in #90):** `PaymentProcessor.process` previously silently skipped payments for `expired` sessions. It now runs `matchPayment` for `expired` sessions and fires a `payment.review_required` webhook (via `SessionManager.fireReviewWebhookOnly`) when the payment matches or is otherwise reviewable. The stored status is never changed from `expired` — the merchant must decide manually what to do with funds that arrived after the quote window closed. Duplicate late payments are filtered by the same idempotency store used for active sessions.
 
 ### Gap 2 — Background sweep for unqueried stuck sessions
 
@@ -484,7 +479,7 @@ These are explicitly out of scope for v1 but should be tracked as GitHub issues:
 | Persistent storage | **Shipped** — `SqliteSessionStore` and `SqliteIdempotencyStore` in `packages/server/src/sqlite-store.ts`, tested in `packages/server/src/__tests__/sqlite-store.test.ts`; demo wiring tracked separately |
 | Webhook signing | **Shipped** — `createHttpWebhookHandler` in `packages/server/src/http-webhook-handler.ts`, tested in `packages/server/src/__tests__/http-webhook-handler.test.ts`; demo wiring tracked separately |
 | Dashboard UI | Merchant review queue for flagged payments |
-| Stuck-session expiry | Transition `submitting` sessions to `expired` after `expiresAt` (see Gap 1 above) |
+| Stuck-session expiry | **Resolved** — `pending` and `submitting` sessions both transition to `expired` via GET /api/checkout/:orderId and the demo sweep; late payments for expired sessions fire a `payment.review_required` webhook (see Gap 1 above) |
 | Background sweep | **Resolved** — `setInterval` sweep in `packages/demo/src/server.ts` (see Gap 2 above) |
 
 ---
