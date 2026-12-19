@@ -9,10 +9,24 @@
 //!
 //! ```text
 //!         deposit()
-//!   (new) ─────────▶ Held ──── release() [merchant] ──▶ Released
-//!                       └───── refund()  [merchant, any time]    ──▶ Refunded
-//!                       └───── refund()  [payer, after timeout]  ──▶ Refunded
+//!   (new) ─────────▶ Held ──── release(order_id, amount) [merchant, partial ok]
+//!                       │            └── remaining == 0 ──▶ Released
+//!                       ├── refund(order_id, caller, amount) [merchant, any time]
+//!                       │            └── remaining == 0 ──▶ Refunded
+//!                       └── refund(order_id, caller, amount) [payer, after timeout]
+//!                                    └── remaining == 0 ──▶ Refunded
 //! ```
+//!
+//! ## Partial settlement
+//!
+//! `release` and `refund` take an explicit `amount` argument. Any value satisfying
+//! `0 < amount <= remaining` is accepted: the contract transfers exactly that
+//! amount, decrements the stored `remaining` balance, and keeps the status
+//! `Held` while `remaining > 0`. The first operation that brings `remaining` to
+//! zero writes the terminal status (`Released` / `Refunded`) before the token
+//! transfer, preserving the checks-effects-interactions ordering. Passing the
+//! exact remaining value performs a full settlement; passing `0` is rejected
+//! with `InvalidAmount` (code 8).
 //!
 //! ## Auth model
 //!
@@ -38,7 +52,6 @@
 //! ## Out of scope (v0.2)
 //!
 //! - Third-party arbitration / dispute resolution
-//! - Partial releases or partial refunds
 //!
 //! ## Input validation
 //!
@@ -76,7 +89,7 @@ pub struct Deposited {
 /// Emitted by `release()` when funds are transferred to the merchant.
 ///
 /// Topics: `("escrow", "released", order_id)`
-/// Data:   `{ payer, merchant, token, amount }`
+/// Data:   `{ payer, merchant, token, amount, transferred, remaining }`
 #[contractevent(topics = ["escrow", "released"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Released {
@@ -89,14 +102,18 @@ pub struct Released {
     pub merchant: Address,
     /// SAC token contract address.
     pub token: Address,
-    /// Amount in token's smallest unit.
+    /// Original deposited amount (in the token's smallest unit).
     pub amount: i128,
+    /// Amount transferred to the merchant by this call (partial settlement).
+    pub transferred: i128,
+    /// Escrow balance still held after this call (0 on full settlement).
+    pub remaining: i128,
 }
 
 /// Emitted by `refund()` when funds are returned to the payer.
 ///
 /// Topics: `("escrow", "refunded", order_id)`
-/// Data:   `{ payer, merchant, token, amount, caller }`
+/// Data:   `{ payer, merchant, token, amount, transferred, remaining, caller }`
 #[contractevent(topics = ["escrow", "refunded"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Refunded {
@@ -109,8 +126,12 @@ pub struct Refunded {
     pub merchant: Address,
     /// SAC token contract address.
     pub token: Address,
-    /// Amount in token's smallest unit.
+    /// Original deposited amount (in the token's smallest unit).
     pub amount: i128,
+    /// Amount returned to the payer by this call (partial settlement).
+    pub transferred: i128,
+    /// Escrow balance still held after this call (0 on full settlement).
+    pub remaining: i128,
     /// The address that invoked `refund()` (payer or merchant).
     pub caller: Address,
 }
@@ -136,6 +157,9 @@ pub struct EscrowRecord {
     pub merchant: Address,
     /// Amount deposited (in the smallest unit of the token).
     pub amount: i128,
+    /// Escrow balance still held (in the smallest unit of the token).
+    /// Decremented by each partial release/refund; `0` once terminal.
+    pub remaining: i128,
     /// SAC token contract address.
     pub token: Address,
     /// Current escrow status.
@@ -168,7 +192,8 @@ pub enum EscrowError {
     NotAuthorized = 6,
     /// Payer-initiated refund before timeout has elapsed.
     TimeoutNotElapsed = 7,
-    /// deposit() called with amount <= 0.
+    /// deposit()/release()/refund() called with an amount that is zero,
+    /// negative, or (for release/refund) above the escrow's remaining balance.
     InvalidAmount = 8,
     /// deposit() called with payer == merchant.
     SameParty = 9,
@@ -326,6 +351,7 @@ impl EscrowContract {
             payer,
             merchant,
             amount,
+            remaining: amount,
             token,
             status: EscrowStatus::Held,
             deposited_at: env.ledger().sequence(),
@@ -349,17 +375,28 @@ impl EscrowContract {
 
     // ─── release ──────────────────────────────────────────────────────────
 
-    /// Transfer held funds to the merchant and mark escrow as Released.
+    /// Transfer `amount` of the held funds to the merchant.
     ///
-    /// Auth-gated to the merchant address recorded at deposit time.
+    /// Auth-gated to the merchant address recorded at deposit time. Partial
+    /// settlement: `amount` must satisfy `0 < amount <= remaining`; the contract
+    /// transfers exactly `amount`, decrements `remaining`, and keeps the status
+    /// `Held` while `remaining > 0`. The call that brings `remaining` to zero
+    /// writes `Released` **before** the token transfer. Full settlement is
+    /// requested by passing the exact remaining value.
     ///
     /// # Errors
     ///
     /// * `EscrowError::NotFound`        – no escrow for this order_id
-    /// * `EscrowError::AlreadyReleased` – escrow already released
-    /// * `EscrowError::AlreadyRefunded` – escrow already refunded
+    /// * `EscrowError::AlreadyReleased` – escrow already fully released
+    /// * `EscrowError::AlreadyRefunded` – escrow already fully refunded
     /// * `EscrowError::NotMerchant`     – (structural) caller is not the recorded merchant
-    pub fn release(env: Env, order_id: BytesN<32>) -> Result<(), EscrowError> {
+    /// * `EscrowError::InvalidAmount`   – `amount` is zero/negative or exceeds `remaining`
+    pub fn release(env: Env, order_id: BytesN<32>, amount: i128) -> Result<(), EscrowError> {
+        // Input validation before any storage read, auth, or transfer.
+        if amount <= 0 {
+            return Err(EscrowError::InvalidAmount);
+        }
+
         let key = DataKey::Escrow(order_id.clone());
         let mut record: EscrowRecord = env
             .storage()
@@ -374,47 +411,58 @@ impl EscrowContract {
             EscrowStatus::Held => {}
         }
 
+        if amount > record.remaining {
+            return Err(EscrowError::InvalidAmount);
+        }
+
         // Only the recorded merchant may call release — auth is against the
         // address stored in the escrow record, not the invoker directly.
         record.merchant.require_auth();
 
         // ── Checks-effects-interactions: write state BEFORE external call ──
-        // Update status and persist BEFORE the token transfer so the escrow
+        // Persist the decremented remaining balance (and the terminal status,
+        // when this call settles the escrow) BEFORE the token transfer so the
         // record is never stale during the external call.
-        record.status = EscrowStatus::Released;
+        record.remaining -= amount;
+        if record.remaining == 0 {
+            record.status = EscrowStatus::Released;
+        }
         env.storage().persistent().set(&key, &record);
         Self::bump_ttl(&env, &key);
 
-        // Transfer funds from this contract to the merchant
+        // Transfer the requested amount from this contract to the merchant
         let client = token::Client::new(&env, &record.token);
-        client.transfer(
-            &env.current_contract_address(),
-            &record.merchant,
-            &record.amount,
-        );
+        client.transfer(&env.current_contract_address(), &record.merchant, &amount);
 
-        // Emit released event
+        // Emit released event (carries the transferred amount and the
+        // post-operation remaining balance).
         Released {
             order_id,
             payer: record.payer,
             merchant: record.merchant,
             token: record.token,
             amount: record.amount,
+            transferred: amount,
+            remaining: record.remaining,
         }
         .publish(&env);
-
-        // Update status (moved above the transfer — see checks-effects-interactions)
 
         Ok(())
     }
 
     // ─── refund ───────────────────────────────────────────────────────────
 
-    /// Transfer held funds back to the payer and mark escrow as Refunded.
+    /// Transfer `amount` of the held funds back to the payer.
+    ///
+    /// Partial settlement: `amount` must satisfy `0 < amount <= remaining`; the
+    /// contract transfers exactly `amount`, decrements `remaining`, and keeps
+    /// the status `Held` while `remaining > 0`. The call that brings `remaining`
+    /// to zero writes `Refunded` **before** the token transfer. Full settlement
+    /// is requested by passing the exact remaining value.
     ///
     /// Two valid callers:
     ///
-    /// 1. **Merchant** (any time, before release) — voluntary refund path,
+    /// 1. **Merchant** (any time, before full release) — voluntary refund path,
     ///    e.g. merchant cannot fulfil the order and wants to return funds.
     ///
     /// 2. **Payer** (only after timeout has elapsed) — self-service recovery
@@ -425,15 +473,27 @@ impl EscrowContract {
     ///
     /// * `order_id` – identifies the escrow record
     /// * `caller`   – the address invoking the refund (must be payer or merchant)
+    /// * `amount`   – amount to return to the payer (partial or full remaining)
     ///
     /// # Errors
     ///
     /// * `EscrowError::NotFound`          – no escrow for this order_id
-    /// * `EscrowError::AlreadyReleased`   – escrow already released
-    /// * `EscrowError::AlreadyRefunded`   – escrow already refunded
+    /// * `EscrowError::AlreadyReleased`   – escrow already fully released
+    /// * `EscrowError::AlreadyRefunded`   – escrow already fully refunded
     /// * `EscrowError::NotAuthorized`     – caller is neither payer nor merchant
     /// * `EscrowError::TimeoutNotElapsed` – payer-initiated refund before timeout
-    pub fn refund(env: Env, order_id: BytesN<32>, caller: Address) -> Result<(), EscrowError> {
+    /// * `EscrowError::InvalidAmount`     – `amount` is zero/negative or exceeds `remaining`
+    pub fn refund(
+        env: Env,
+        order_id: BytesN<32>,
+        caller: Address,
+        amount: i128,
+    ) -> Result<(), EscrowError> {
+        // Input validation before any storage read, auth, or transfer.
+        if amount <= 0 {
+            return Err(EscrowError::InvalidAmount);
+        }
+
         let key = DataKey::Escrow(order_id.clone());
         let mut record: EscrowRecord = env
             .storage()
@@ -469,33 +529,38 @@ impl EscrowContract {
         }
         // Merchant-initiated refund has no time gate — falls through immediately
 
+        if amount > record.remaining {
+            return Err(EscrowError::InvalidAmount);
+        }
+
         // ── Checks-effects-interactions: write state BEFORE external call ──
-        // Update status and persist BEFORE the token transfer so the escrow
+        // Persist the decremented remaining balance (and the terminal status,
+        // when this call settles the escrow) BEFORE the token transfer so the
         // record is never stale during the external call.
-        record.status = EscrowStatus::Refunded;
+        record.remaining -= amount;
+        if record.remaining == 0 {
+            record.status = EscrowStatus::Refunded;
+        }
         env.storage().persistent().set(&key, &record);
         Self::bump_ttl(&env, &key);
 
-        // Transfer funds back to the payer
+        // Transfer the requested amount back to the payer
         let client = token::Client::new(&env, &record.token);
-        client.transfer(
-            &env.current_contract_address(),
-            &record.payer,
-            &record.amount,
-        );
+        client.transfer(&env.current_contract_address(), &record.payer, &amount);
 
-        // Emit refunded event
+        // Emit refunded event (carries the transferred amount and the
+        // post-operation remaining balance).
         Refunded {
             order_id,
             payer: record.payer,
             merchant: record.merchant,
             token: record.token,
             amount: record.amount,
+            transferred: amount,
+            remaining: record.remaining,
             caller,
         }
         .publish(&env);
-
-        // Update status (moved above the transfer — see checks-effects-interactions)
 
         Ok(())
     }
@@ -613,7 +678,7 @@ mod tests {
         assert_eq!(record.token, token_addr);
 
         // Release
-        client.release(&oid);
+        client.release(&oid, &500);
 
         // Merchant now has 500, contract holds 0
         assert_eq!(token_client.balance(&merchant), 500);
@@ -641,9 +706,9 @@ mod tests {
 
         let oid = order_id(&env, 2);
         client.deposit(&payer, &merchant, &500, &token_addr, &oid, &0);
-        client.release(&oid);
+        client.release(&oid, &500);
 
-        let err = client.try_release(&oid).unwrap_err().unwrap();
+        let err = client.try_release(&oid, &500).unwrap_err().unwrap();
         assert_eq!(err, EscrowError::AlreadyReleased);
     }
 
@@ -668,7 +733,7 @@ mod tests {
         client.deposit(&payer, &merchant, &750, &token_addr, &oid, &0);
 
         // Merchant refunds voluntarily (no time gate for merchant)
-        client.refund(&oid, &merchant);
+        client.refund(&oid, &merchant, &750);
 
         let token_client = token::Client::new(&env, &token_addr);
         // Payer should have all 1000 back
@@ -696,9 +761,9 @@ mod tests {
 
         let oid = order_id(&env, 4);
         client.deposit(&payer, &merchant, &100, &token_addr, &oid, &0);
-        client.refund(&oid, &merchant);
+        client.refund(&oid, &merchant, &100);
 
-        let err = client.try_release(&oid).unwrap_err().unwrap();
+        let err = client.try_release(&oid, &100).unwrap_err().unwrap();
         assert_eq!(err, EscrowError::AlreadyRefunded);
     }
 
@@ -723,13 +788,13 @@ mod tests {
         // Deposit with a 100-ledger timeout, then release to the merchant.
         let oid = order_id(&env, 80);
         client.deposit(&payer, &merchant, &500, &token_addr, &oid, &100);
-        client.release(&oid);
+        client.release(&oid, &500);
 
         // Advance past the payer unlock ledger so the only remaining guard that can
         // reject this call is the terminal-status check.
         env.ledger().set_sequence_number(101);
 
-        let err = client.try_refund(&oid, &payer).unwrap_err().unwrap();
+        let err = client.try_refund(&oid, &payer, &500).unwrap_err().unwrap();
         assert_eq!(err, EscrowError::AlreadyReleased);
 
         // The failed refund moved nothing: the merchant keeps the released funds.
@@ -757,10 +822,13 @@ mod tests {
 
         let oid = order_id(&env, 81);
         client.deposit(&payer, &merchant, &400, &token_addr, &oid, &0);
-        client.refund(&oid, &merchant);
+        client.refund(&oid, &merchant, &400);
 
         // Second refund attempt — by the merchant again — must be rejected.
-        let err = client.try_refund(&oid, &merchant).unwrap_err().unwrap();
+        let err = client
+            .try_refund(&oid, &merchant, &400)
+            .unwrap_err()
+            .unwrap();
         assert_eq!(err, EscrowError::AlreadyRefunded);
 
         // Balances unchanged by the failed second call.
@@ -795,8 +863,8 @@ mod tests {
         let refunded_oid = order_id(&env, 83);
         client.deposit(&payer, &merchant, &200, &token_addr, &refunded_oid, &100);
 
-        client.release(&released_oid);
-        client.refund(&refunded_oid, &merchant);
+        client.release(&released_oid, &300);
+        client.refund(&refunded_oid, &merchant, &200);
 
         let released = client.get_escrow(&released_oid);
         assert_eq!(released.status, EscrowStatus::Released);
@@ -806,6 +874,7 @@ mod tests {
         assert_eq!(released.amount, 300);
         assert_eq!(released.deposited_at, 5);
         assert_eq!(released.timeout_ledgers, 100);
+        assert_eq!(released.remaining, 0);
 
         let refunded = client.get_escrow(&refunded_oid);
         assert_eq!(refunded.status, EscrowStatus::Refunded);
@@ -815,6 +884,7 @@ mod tests {
         assert_eq!(refunded.amount, 200);
         assert_eq!(refunded.deposited_at, 5);
         assert_eq!(refunded.timeout_ledgers, 100);
+        assert_eq!(refunded.remaining, 0);
     }
 
     // ─── Payer-initiated refund before timeout must fail ──────────────────
@@ -839,7 +909,7 @@ mod tests {
         client.deposit(&payer, &merchant, &200, &token_addr, &oid, &1_000);
 
         // Current ledger is 0; timeout is at ledger 1000. Payer refund must fail.
-        let err = client.try_refund(&oid, &payer).unwrap_err().unwrap();
+        let err = client.try_refund(&oid, &payer, &200).unwrap_err().unwrap();
         assert_eq!(err, EscrowError::TimeoutNotElapsed);
     }
 
@@ -869,7 +939,7 @@ mod tests {
         env.ledger().set_sequence_number(deposit_ledger + 101);
 
         // Now payer refund must succeed
-        client.refund(&oid, &payer);
+        client.refund(&oid, &payer, &300);
 
         let token_client = token::Client::new(&env, &token_addr);
         assert_eq!(token_client.balance(&payer), 1_000);
@@ -923,7 +993,7 @@ mod tests {
 
         // Confirm that release() uses record.merchant.require_auth() by checking
         // the authorized invocations recorded by mock_all_auths.
-        client.release(&oid);
+        client.release(&oid, &100);
         // After release, status is Released — confirming release() completed
         let released = client.get_escrow(&oid);
         assert_eq!(released.status, EscrowStatus::Released);
@@ -951,7 +1021,7 @@ mod tests {
         client.deposit(&payer, &merchant, &100, &token_addr, &oid, &0);
 
         // random is neither payer nor merchant
-        let err = client.try_refund(&oid, &random).unwrap_err().unwrap();
+        let err = client.try_refund(&oid, &random, &100).unwrap_err().unwrap();
         assert_eq!(err, EscrowError::NotAuthorized);
     }
 
@@ -1010,7 +1080,7 @@ mod tests {
         let client = EscrowContractClient::new(&env, &contract_id);
 
         let oid = order_id(&env, 100);
-        let err = client.try_release(&oid).unwrap_err().unwrap();
+        let err = client.try_release(&oid, &1).unwrap_err().unwrap();
         assert_eq!(err, EscrowError::NotFound);
     }
 
@@ -1027,7 +1097,7 @@ mod tests {
         let client = EscrowContractClient::new(&env, &contract_id);
 
         let oid = order_id(&env, 101);
-        let err = client.try_refund(&oid, &payer).unwrap_err().unwrap();
+        let err = client.try_refund(&oid, &payer, &1).unwrap_err().unwrap();
         assert_eq!(err, EscrowError::NotFound);
     }
 
@@ -1065,7 +1135,7 @@ mod tests {
         assert_eq!(token_client.balance(&contract_id), deposit_amount);
 
         // Release and verify exact amount transferred
-        client.release(&oid);
+        client.release(&oid, &deposit_amount);
         assert_eq!(token_client.balance(&merchant), deposit_amount);
         assert_eq!(token_client.balance(&contract_id), 0);
         assert_eq!(token_client.balance(&payer), 10_000 - deposit_amount);
@@ -1119,7 +1189,7 @@ mod tests {
 
         // At exactly deposit_ledger + timeout, payer should be able to refund
         env.ledger().set_sequence_number(deposit_ledger + timeout);
-        client.refund(&oid, &payer);
+        client.refund(&oid, &payer, &100);
 
         let record = client.get_escrow(&oid);
         assert_eq!(record.status, EscrowStatus::Refunded);
@@ -1148,7 +1218,7 @@ mod tests {
         client.deposit(&payer, &merchant, &100, &token_addr, &oid, &0);
 
         // Merchant refunds immediately at ledger 0 — must succeed
-        client.refund(&oid, &merchant);
+        client.refund(&oid, &merchant, &100);
 
         let record = client.get_escrow(&oid);
         assert_eq!(record.status, EscrowStatus::Refunded);
@@ -1203,7 +1273,7 @@ mod tests {
         let oid = order_id(&env, 30);
         client.deposit(&payer, &merchant, &500, &token_addr, &oid, &0);
 
-        client.release(&oid);
+        client.release(&oid, &500);
 
         // Stored status is Released
         let record = client.get_escrow(&oid);
@@ -1213,6 +1283,274 @@ mod tests {
         assert_eq!(token_client.balance(&contract_id), 0);
         // Merchant received funds
         assert_eq!(token_client.balance(&merchant), 500);
+    }
+
+    // ─── Partial settlement (release/refund amounts) ─────────────────────
+
+    /// A partial release transfers only the requested amount, keeps the escrow
+    /// Held with a decremented remaining balance, and the second call carrying
+    /// the remainder ends Released with the correct final balances.
+    #[test]
+    fn test_partial_release_then_final_release() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+        let token_client = token::Client::new(&env, &token_addr);
+
+        let oid = order_id(&env, 90);
+        client.deposit(&payer, &merchant, &1_000, &token_addr, &oid, &0);
+
+        // Partial release of 300: 700 stays held, status stays Held.
+        client.release(&oid, &300);
+        assert_eq!(token_client.balance(&merchant), 300);
+        assert_eq!(token_client.balance(&contract_id), 700);
+        let record = client.get_escrow(&oid);
+        assert_eq!(record.status, EscrowStatus::Held);
+        assert_eq!(record.remaining, 700);
+
+        // Second release carries the remainder and ends Released.
+        client.release(&oid, &700);
+        assert_eq!(token_client.balance(&merchant), 1_000);
+        assert_eq!(token_client.balance(&contract_id), 0);
+        let record = client.get_escrow(&oid);
+        assert_eq!(record.status, EscrowStatus::Released);
+        assert_eq!(record.remaining, 0);
+    }
+
+    /// A partial merchant refund keeps the escrow Held; the payer can then
+    /// reclaim the remainder after the timeout, ending Refunded.
+    #[test]
+    fn test_partial_refund_then_payer_timeout_refund_remainder() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+        let token_client = token::Client::new(&env, &token_addr);
+
+        let oid = order_id(&env, 91);
+        let deposit_ledger = env.ledger().sequence();
+        client.deposit(&payer, &merchant, &1_000, &token_addr, &oid, &100);
+
+        // Merchant refunds 250 voluntarily; 750 stays held.
+        client.refund(&oid, &merchant, &250);
+        assert_eq!(token_client.balance(&payer), 250);
+        assert_eq!(token_client.balance(&contract_id), 750);
+        let record = client.get_escrow(&oid);
+        assert_eq!(record.status, EscrowStatus::Held);
+        assert_eq!(record.remaining, 750);
+
+        // Before the timeout the payer may not refund the remainder.
+        let err = client.try_refund(&oid, &payer, &750).unwrap_err().unwrap();
+        assert_eq!(err, EscrowError::TimeoutNotElapsed);
+
+        // After the timeout the payer refunds the remainder and ends Refunded.
+        env.ledger().set_sequence_number(deposit_ledger + 101);
+        client.refund(&oid, &payer, &750);
+        assert_eq!(token_client.balance(&payer), 1_000);
+        assert_eq!(token_client.balance(&contract_id), 0);
+        let record = client.get_escrow(&oid);
+        assert_eq!(record.status, EscrowStatus::Refunded);
+        assert_eq!(record.remaining, 0);
+    }
+
+    /// release() with an amount above the remaining balance fails with
+    /// InvalidAmount (8) and moves no funds.
+    #[test]
+    fn test_release_amount_above_remaining_rejected() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+        let token_client = token::Client::new(&env, &token_addr);
+
+        let oid = order_id(&env, 92);
+        client.deposit(&payer, &merchant, &500, &token_addr, &oid, &0);
+
+        let err = client.try_release(&oid, &501).unwrap_err().unwrap();
+        assert_eq!(err, EscrowError::InvalidAmount);
+
+        // Nothing moved and the record is untouched.
+        assert_eq!(token_client.balance(&merchant), 0);
+        assert_eq!(token_client.balance(&contract_id), 500);
+        let record = client.get_escrow(&oid);
+        assert_eq!(record.status, EscrowStatus::Held);
+        assert_eq!(record.remaining, 500);
+    }
+
+    /// release() with amount == 0 fails with InvalidAmount (8).
+    #[test]
+    fn test_release_zero_amount_rejected() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+        let token_client = token::Client::new(&env, &token_addr);
+
+        let oid = order_id(&env, 93);
+        client.deposit(&payer, &merchant, &100, &token_addr, &oid, &0);
+
+        let err = client.try_release(&oid, &0).unwrap_err().unwrap();
+        assert_eq!(err, EscrowError::InvalidAmount);
+
+        assert_eq!(token_client.balance(&merchant), 0);
+        assert_eq!(token_client.balance(&contract_id), 100);
+        let record = client.get_escrow(&oid);
+        assert_eq!(record.status, EscrowStatus::Held);
+        assert_eq!(record.remaining, 100);
+    }
+
+    /// refund() with amount == 0 fails with InvalidAmount (8).
+    #[test]
+    fn test_refund_zero_amount_rejected() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+        let token_client = token::Client::new(&env, &token_addr);
+
+        let oid = order_id(&env, 94);
+        client.deposit(&payer, &merchant, &100, &token_addr, &oid, &0);
+
+        let err = client.try_refund(&oid, &merchant, &0).unwrap_err().unwrap();
+        assert_eq!(err, EscrowError::InvalidAmount);
+
+        assert_eq!(token_client.balance(&payer), 900);
+        assert_eq!(token_client.balance(&contract_id), 100);
+        let record = client.get_escrow(&oid);
+        assert_eq!(record.status, EscrowStatus::Held);
+        assert_eq!(record.remaining, 100);
+    }
+
+    /// Released/Refunded events carry the transferred amount and the
+    /// post-operation remaining balance alongside the original amount.
+    #[test]
+    fn test_partial_settlement_events_carry_transferred_and_remaining() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+
+        let oid = order_id(&env, 95);
+        client.deposit(&payer, &merchant, &400, &token_addr, &oid, &0);
+
+        client.release(&oid, &150);
+        let our_events = env.events().all().filter_by_contract(&contract_id);
+        let expected_release = Released {
+            order_id: oid.clone(),
+            payer: payer.clone(),
+            merchant: merchant.clone(),
+            token: token_addr.clone(),
+            amount: 400,
+            transferred: 150,
+            remaining: 250,
+        };
+        assert_eq!(
+            our_events,
+            [expected_release.to_xdr(&env, &contract_id)],
+            "partial release event must carry transferred=150 and remaining=250"
+        );
+
+        client.refund(&oid, &merchant, &100);
+        let our_events = env.events().all().filter_by_contract(&contract_id);
+        let expected_refund = Refunded {
+            order_id: oid.clone(),
+            payer: payer.clone(),
+            merchant: merchant.clone(),
+            token: token_addr.clone(),
+            amount: 400,
+            transferred: 100,
+            remaining: 150,
+            caller: merchant.clone(),
+        };
+        assert_eq!(
+            our_events,
+            [expected_refund.to_xdr(&env, &contract_id)],
+            "partial refund event must carry transferred=100 and remaining=150"
+        );
+
+        // The escrow is still Held: 150 remains on-chain.
+        let record = client.get_escrow(&oid);
+        assert_eq!(record.status, EscrowStatus::Held);
+        assert_eq!(record.remaining, 150);
+    }
+
+    /// get_escrow reports the decreasing remaining balance across partial
+    /// release and refund operations, and zero once the escrow settles.
+    #[test]
+    fn test_get_escrow_reports_decreasing_remaining() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+
+        let oid = order_id(&env, 96);
+        client.deposit(&payer, &merchant, &1_000, &token_addr, &oid, &0);
+        assert_eq!(client.get_escrow(&oid).remaining, 1_000);
+
+        client.release(&oid, &400);
+        assert_eq!(client.get_escrow(&oid).remaining, 600);
+        assert_eq!(client.get_escrow(&oid).status, EscrowStatus::Held);
+
+        client.refund(&oid, &merchant, &350);
+        assert_eq!(client.get_escrow(&oid).remaining, 250);
+        assert_eq!(client.get_escrow(&oid).status, EscrowStatus::Held);
+
+        client.release(&oid, &250);
+        let record = client.get_escrow(&oid);
+        assert_eq!(record.remaining, 0);
+        assert_eq!(record.status, EscrowStatus::Released);
+        // The original deposited amount stays readable after settlement.
+        assert_eq!(record.amount, 1_000);
     }
 
     // ─── Task 1: Input validation ─────────────────────────────────────────
@@ -1534,7 +1872,7 @@ mod tests {
 
         // env.events().all() shows the last invocation's events only.
         // After release(), the last invocation is release, so we see the Released event.
-        client.release(&oid);
+        client.release(&oid, &300);
 
         let our_events = env.events().all().filter_by_contract(&contract_id);
         let expected = Released {
@@ -1543,6 +1881,8 @@ mod tests {
             merchant: merchant.clone(),
             token: token_addr.clone(),
             amount: 300,
+            transferred: 300,
+            remaining: 0,
         };
         assert_eq!(
             our_events,
@@ -1569,7 +1909,7 @@ mod tests {
 
         let oid = order_id(&env, 52);
         client.deposit(&payer, &merchant, &250, &token_addr, &oid, &0);
-        client.refund(&oid, &merchant);
+        client.refund(&oid, &merchant, &250);
 
         let our_events = env.events().all().filter_by_contract(&contract_id);
         let expected = Refunded {
@@ -1578,6 +1918,8 @@ mod tests {
             merchant: merchant.clone(),
             token: token_addr.clone(),
             amount: 250,
+            transferred: 250,
+            remaining: 0,
             caller: merchant.clone(),
         };
         assert_eq!(
@@ -1608,7 +1950,7 @@ mod tests {
 
         // Advance past timeout
         env.ledger().set_sequence_number(deposit_ledger + 101);
-        client.refund(&oid, &payer);
+        client.refund(&oid, &payer, &150);
 
         let our_events = env.events().all().filter_by_contract(&contract_id);
         let expected = Refunded {
@@ -1617,6 +1959,8 @@ mod tests {
             merchant: merchant.clone(),
             token: token_addr.clone(),
             amount: 150,
+            transferred: 150,
+            remaining: 0,
             caller: payer.clone(),
         };
         assert_eq!(
@@ -1690,12 +2034,12 @@ mod tests {
             invoke: &MockAuthInvoke {
                 contract: &contract_id,
                 fn_name: "release",
-                args: (oid.clone(),).into_val(&env),
+                args: (oid.clone(), 100_i128).into_val(&env),
                 sub_invokes: &[],
             },
         }]);
 
-        let result = client.try_release(&oid);
+        let result = client.try_release(&oid, &100);
         assert!(
             result.is_err(),
             "release() authorized by impostor must fail"
@@ -1735,12 +2079,12 @@ mod tests {
             invoke: &MockAuthInvoke {
                 contract: &contract_id,
                 fn_name: "refund",
-                args: (oid.clone(), payer.clone()).into_val(&env),
+                args: (oid.clone(), payer.clone(), 100_i128).into_val(&env),
                 sub_invokes: &[],
             },
         }]);
 
-        let result = client.try_refund(&oid, &payer);
+        let result = client.try_refund(&oid, &payer, &100);
         assert!(
             result.is_err(),
             "refund() with payer caller but impostor auth must fail"
@@ -1773,7 +2117,10 @@ mod tests {
         // One ledger before unlock: must fail with TimeoutNotElapsed
         let unlock_at = deposit_ledger + timeout;
         env.ledger().set_sequence_number(unlock_at - 1);
-        let err = client.try_refund(&oid_before, &payer).unwrap_err().unwrap();
+        let err = client
+            .try_refund(&oid_before, &payer, &100)
+            .unwrap_err()
+            .unwrap();
         assert_eq!(
             err,
             EscrowError::TimeoutNotElapsed,
@@ -1788,7 +2135,7 @@ mod tests {
         client.deposit(&payer, &merchant, &100, &token_addr, &oid_at, &timeout);
         env.ledger().set_sequence_number(deposit_ledger + timeout);
         // Should succeed without error
-        client.refund(&oid_at, &payer);
+        client.refund(&oid_at, &payer, &100);
         let record = client.get_escrow(&oid_at);
         assert_eq!(record.status, EscrowStatus::Refunded);
     }
@@ -1822,7 +2169,10 @@ mod tests {
             .set_sequence_number(deposit_ledger + timeout + 100);
 
         // Third party refund — must fail even after timeout
-        let err = client.try_refund(&oid, &third_party).unwrap_err().unwrap();
+        let err = client
+            .try_refund(&oid, &third_party, &100)
+            .unwrap_err()
+            .unwrap();
         assert_eq!(
             err,
             EscrowError::NotAuthorized,
@@ -1871,12 +2221,12 @@ mod tests {
             invoke: &MockAuthInvoke {
                 contract: &contract_id,
                 fn_name: "release",
-                args: (oid.clone(),).into_val(&env),
+                args: (oid.clone(), 100_i128).into_val(&env),
                 sub_invokes: &[],
             },
         }]);
 
-        let result = client.try_release(&oid);
+        let result = client.try_release(&oid, &100);
         assert!(
             result.is_err(),
             "release() with only non-merchant auth must fail — merchant.require_auth() is not satisfied"
@@ -1940,13 +2290,13 @@ mod tests {
             invoke: &MockAuthInvoke {
                 contract: &contract_id,
                 fn_name: "refund",
-                args: (oid.clone(), payer.clone()).into_val(&env),
+                args: (oid.clone(), payer.clone(), 200_i128).into_val(&env),
                 sub_invokes: &[],
             },
         }]);
 
         // Current ledger (0) is before unlock_at (1000): TimeoutNotElapsed expected.
-        let err = client.try_refund(&oid, &payer).unwrap_err().unwrap();
+        let err = client.try_refund(&oid, &payer, &200).unwrap_err().unwrap();
         assert_eq!(
             err,
             EscrowError::TimeoutNotElapsed,
@@ -1960,11 +2310,11 @@ mod tests {
             invoke: &MockAuthInvoke {
                 contract: &contract_id,
                 fn_name: "refund",
-                args: (oid.clone(), payer.clone()).into_val(&env),
+                args: (oid.clone(), payer.clone(), 200_i128).into_val(&env),
                 sub_invokes: &[],
             },
         }]);
-        client.refund(&oid, &payer);
+        client.refund(&oid, &payer, &200);
 
         env.mock_all_auths();
         let record = client.get_escrow(&oid);

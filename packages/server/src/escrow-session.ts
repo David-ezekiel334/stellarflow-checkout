@@ -83,6 +83,8 @@ export interface EscrowRecord {
   payer: string;
   merchant: string;
   amount: bigint;
+  /** Escrow balance still held; decremented by partial release/refund calls. */
+  remaining: bigint;
   token: string;
   status: EscrowStatus;
   deposited_at: number;
@@ -130,6 +132,12 @@ export interface EscrowCheckoutSession {
   tokenContractId: string;
   /** Amount in token's smallest unit (as bigint string) */
   amount: string;
+  /**
+   * Amount still held in the escrow (as bigint string). Set to the deposit
+   * amount at session creation and decremented after each confirmed partial
+   * release/refund; reaches '0' when the escrow settles terminally.
+   */
+  remainingAmount: string;
   /** The timeout_ledgers value requested at session creation (0 = contract default) */
   requestedTimeoutLedgers: number;
   /** Network this session is on */
@@ -699,10 +707,17 @@ export class HttpSorobanRpcClient implements SorobanRpcClient {
     const merchant = this._assertString(rec['merchant'], 'merchant');
     const token = this._assertString(rec['token'], 'token');
     const amount = BigInt(rec['amount'] as bigint | number | string);
+    // `remaining` was added with partial settlement; a record without it is a
+    // pre-partial contract or a malformed simulation result.
+    const remainingRaw = rec['remaining'];
+    if (remainingRaw === undefined || remainingRaw === null) {
+      throw new EscrowRpcError('SIMULATION_FAILED', 'EscrowRecord is missing the remaining balance field');
+    }
+    const remaining = BigInt(remainingRaw as bigint | number | string);
     const deposited_at = Number(rec['deposited_at']);
     const timeout_ledgers = Number(rec['timeout_ledgers']);
 
-    return { payer, merchant, amount, token, status, deposited_at, timeout_ledgers };
+    return { payer, merchant, amount, remaining, token, status, deposited_at, timeout_ledgers };
   }
 
   private _assertString(val: unknown, field: string): string {
@@ -766,24 +781,38 @@ export class EscrowClient {
     });
   }
 
+  /**
+   * Build an unsigned release transaction for a (partial or full) settlement.
+   *
+   * The contract's `release(order_id, amount)` takes the amount to transfer as
+   * its second argument: pass the session's remaining amount for a full
+   * settlement, or a smaller positive value for a partial release.
+   */
   async buildReleaseXdr(
-    orderIdHex: string, merchantAddress: string,
+    orderIdHex: string, merchantAddress: string, amount: bigint,
   ): Promise<{ unsignedXdr: string; networkPassphrase: string }> {
     return this.rpc.buildUnsignedContractTx({
       contractId: this.contractId,
       method: 'release',
-      args: [orderIdHex],
+      args: [orderIdHex, amount],
       callerAddress: merchantAddress,
     });
   }
 
+  /**
+   * Build an unsigned refund transaction for a (partial or full) settlement.
+   *
+   * The contract's `refund(order_id, caller, amount)` takes the amount to
+   * return as its third argument: pass the session's remaining amount for a
+   * full refund, or a smaller positive value for a partial refund.
+   */
   async buildRefundXdr(
-    orderIdHex: string, callerAddress: string,
+    orderIdHex: string, callerAddress: string, amount: bigint,
   ): Promise<{ unsignedXdr: string; networkPassphrase: string }> {
     return this.rpc.buildUnsignedContractTx({
       contractId: this.contractId,
       method: 'refund',
-      args: [orderIdHex, callerAddress],
+      args: [orderIdHex, callerAddress, amount],
       callerAddress,
     });
   }
@@ -826,7 +855,7 @@ export class EscrowClient {
 
   /** Scripts/tests only — NOT for HTTP handlers. */
   async release(
-    orderIdHex: string, merchantAddress: string,
+    orderIdHex: string, merchantAddress: string, amount: bigint,
     signer?: (xdr: string) => Promise<string>,
   ): Promise<string> {
     const signerFn = signer ?? (() => Promise.reject(new Error(
@@ -834,7 +863,7 @@ export class EscrowClient {
     )));
     const result = await this.rpc.invokeContract({
       contractId: this.contractId, method: 'release',
-      args: [orderIdHex], signerAddress: merchantAddress, signer: signerFn,
+      args: [orderIdHex, amount], signerAddress: merchantAddress, signer: signerFn,
     });
     if (result.status !== 'success') throw new EscrowClientError('release', result.errorCode ?? 0);
     return result.txHash;
@@ -842,7 +871,7 @@ export class EscrowClient {
 
   /** Scripts/tests only — NOT for HTTP handlers. */
   async refund(
-    orderIdHex: string, callerAddress: string,
+    orderIdHex: string, callerAddress: string, amount: bigint,
     signer?: (xdr: string) => Promise<string>,
   ): Promise<string> {
     const signerFn = signer ?? (() => Promise.reject(new Error(
@@ -850,7 +879,7 @@ export class EscrowClient {
     )));
     const result = await this.rpc.invokeContract({
       contractId: this.contractId, method: 'refund',
-      args: [orderIdHex, callerAddress], signerAddress: callerAddress, signer: signerFn,
+      args: [orderIdHex, callerAddress, amount], signerAddress: callerAddress, signer: signerFn,
     });
     if (result.status !== 'success') throw new EscrowClientError('refund', result.errorCode ?? 0);
     return result.txHash;

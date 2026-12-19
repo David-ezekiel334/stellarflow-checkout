@@ -114,18 +114,32 @@ function buildSignedDepositXdr(orderId: string, overrides: DepositXdrParams = {}
   return tx.toXDR();
 }
 
-/** Build a real signed release XDR. */
+/**
+ * Build a real signed release XDR.
+ *
+ * The contract's release(order_id, amount) takes the settlement amount as its
+ * second argument — defaults to the full session amount (full settlement).
+ * `omitAmount` builds the legacy one-argument shape to prove the server
+ * rejects it.
+ */
 function buildSignedReleaseXdr(orderId: string, overrides: {
   contractId?: string; orderIdHex?: string; signerKp?: Keypair; signer?: string;
+  amount?: bigint; omitAmount?: boolean;
 } = {}): string {
   const {
     contractId: cId = CONTRACT_ID,
     orderIdHex = orderId,
     signerKp = merchantKp,
+    amount = BigInt(AMOUNT),
+    omitAmount = false,
   } = overrides;
   const signerAddr = signerKp.publicKey();
   const contract = new Contract(cId);
-  const op = contract.call('release', nativeToScVal(Buffer.from(orderIdHex, 'hex'), { type: 'bytes' }));
+  const args = [nativeToScVal(Buffer.from(orderIdHex, 'hex'), { type: 'bytes' })];
+  if (!omitAmount) {
+    args.push(nativeToScVal(amount, { type: 'i128' }));
+  }
+  const op = contract.call('release', ...args);
   const acct = new Account(signerAddr, '100');
   const tx = new TransactionBuilder(acct, { fee: BASE_FEE, networkPassphrase: NETWORK_PASSPHRASE })
     .addOperation(op).setTimeout(30).build();
@@ -133,16 +147,30 @@ function buildSignedReleaseXdr(orderId: string, overrides: {
   return tx.toXDR();
 }
 
-/** Build a real signed refund XDR. */
+/**
+ * Build a real signed refund XDR.
+ *
+ * The contract's refund(order_id, caller, amount) takes the settlement amount
+ * as its third argument — defaults to the full session amount.
+ */
 function buildSignedRefundXdr(orderId: string, caller: string, callerKp: Keypair, overrides: {
-  contractId?: string; orderIdHex?: string;
+  contractId?: string; orderIdHex?: string; amount?: bigint; omitAmount?: boolean;
 } = {}): string {
-  const { contractId: cId = CONTRACT_ID, orderIdHex = orderId } = overrides;
+  const {
+    contractId: cId = CONTRACT_ID,
+    orderIdHex = orderId,
+    amount = BigInt(AMOUNT),
+    omitAmount = false,
+  } = overrides;
   const contract = new Contract(cId);
-  const op = contract.call('refund',
+  const args = [
     nativeToScVal(Buffer.from(orderIdHex, 'hex'), { type: 'bytes' }),
     nativeToScVal(caller, { type: 'address' }),
-  );
+  ];
+  if (!omitAmount) {
+    args.push(nativeToScVal(amount, { type: 'i128' }));
+  }
+  const op = contract.call('refund', ...args);
   const acct = new Account(caller, '100');
   const tx = new TransactionBuilder(acct, { fee: BASE_FEE, networkPassphrase: NETWORK_PASSPHRASE })
     .addOperation(op).setTimeout(30).build();
@@ -174,7 +202,7 @@ function buildSignedExtendXdr(orderId: string, caller: string, callerKp: Keypair
 
 function makeHeldRecord(overrides: Partial<EscrowRecord> = {}): EscrowRecord {
   return {
-    payer: PAYER, merchant: MERCHANT, amount: BigInt(AMOUNT),
+    payer: PAYER, merchant: MERCHANT, amount: BigInt(AMOUNT), remaining: BigInt(AMOUNT),
     token: TOKEN_ID, status: 'Held', deposited_at: 1000, timeout_ledgers: 518400,
     ...overrides,
   };
@@ -943,6 +971,7 @@ describe('POST /api/escrow/:orderId/release/submit', () => {
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('fulfilled');
     expect(res.body.txHash).toBe(TX_HASH);
+    expect(res.body.remainingAmount).toBe('0');
   });
 
   it('400 when wrong contract ID in release XDR', async () => {
@@ -1124,6 +1153,7 @@ describe('POST /api/escrow/:orderId/refund/submit', () => {
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('refunded');
     expect(res.body.txHash).toBe(TX_HASH);
+    expect(res.body.remainingAmount).toBe('0');
   });
 
   it('HAPPY PATH (payer): valid signed refund → 200, status refunded', async () => {
@@ -1198,6 +1228,346 @@ describe('POST /api/escrow/:orderId/refund/submit', () => {
       .post('/api/escrow/x/refund/submit')
       .send({ signedRefundXdr: 'XDR', callerAddress: MERCHANT });
     expect(res.status).toBe(503);
+  });
+});
+
+// ─── Partial settlement — amount request and XDR validation ───────────────────
+
+const PARTIAL_AMOUNT = '200000000';
+const PARTIAL_AMOUNT_BIGINT = 200000000n;
+const REMAINDER_AFTER_PARTIAL = '300000000';
+
+describe('POST /api/escrow/:orderId/release — partial settlement amount', () => {
+  it('omitted amount builds the release XDR with the full remaining amount as arg[1]', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/release`)
+      .set('Authorization', `Bearer ${RELEASE_API_KEY}`)
+      .send({ merchantAddress: MERCHANT });
+
+    expect(res.status).toBe(200);
+    expect(rpc.buildUnsignedContractTx).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'release',
+        args: [orderId, BigInt(AMOUNT)],
+        callerAddress: MERCHANT,
+      }),
+    );
+    expect(res.body.amount).toBe(AMOUNT);
+    expect(res.body.remainingAmount).toBe(AMOUNT);
+  });
+
+  it('valid partial amount is encoded as the release amount argument', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/release`)
+      .set('Authorization', `Bearer ${RELEASE_API_KEY}`)
+      .send({ merchantAddress: MERCHANT, amount: PARTIAL_AMOUNT });
+
+    expect(res.status).toBe(200);
+    expect(rpc.buildUnsignedContractTx).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'release',
+        args: [orderId, PARTIAL_AMOUNT_BIGINT],
+        callerAddress: MERCHANT,
+      }),
+    );
+    expect(res.body.amount).toBe(PARTIAL_AMOUNT);
+    expect(res.body.remainingAmount).toBe(AMOUNT);
+  });
+
+  it('400 when amount exceeds the session remaining amount', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/release`)
+      .set('Authorization', `Bearer ${RELEASE_API_KEY}`)
+      .send({ merchantAddress: MERCHANT, amount: '600000000' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/remaining/i);
+    expect(rpc.buildUnsignedContractTx).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: 'release' }),
+    );
+  });
+
+  it('400 when amount is a non-integer string', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/release`)
+      .set('Authorization', `Bearer ${RELEASE_API_KEY}`)
+      .send({ merchantAddress: MERCHANT, amount: '1.5' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/positive integer/i);
+  });
+
+  it('400 when amount is zero', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/release`)
+      .set('Authorization', `Bearer ${RELEASE_API_KEY}`)
+      .send({ merchantAddress: MERCHANT, amount: '0' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/positive integer/i);
+  });
+});
+
+describe('POST /api/escrow/:orderId/release/submit — partial settlement', () => {
+  it('partial release keeps the session deposited with a decremented remainingAmount; final release ends fulfilled', async () => {
+    const rpc = createMockRpc({
+      submitSignedTx: jest.fn().mockResolvedValue({ txHash: TX_HASH }),
+      simulateContract: jest.fn()
+        .mockResolvedValueOnce({ result: makeHeldRecord() })                                   // deposit confirm
+        .mockResolvedValueOnce({ result: makeHeldRecord({ remaining: BigInt(REMAINDER_AFTER_PARTIAL) }) }), // partial release confirm
+    });
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    // Partial release: XDR carries the partial amount, body declares it too.
+    const partialXdr = buildSignedReleaseXdr(orderId, { amount: PARTIAL_AMOUNT_BIGINT });
+    const partialRes = await request(app)
+      .post(`/api/escrow/${orderId}/release/submit`)
+      .set('Authorization', `Bearer ${RELEASE_API_KEY}`)
+      .send({ signedReleaseXdr: partialXdr, amount: PARTIAL_AMOUNT });
+
+    expect(partialRes.status).toBe(200);
+    expect(partialRes.body.status).toBe('deposited');
+    expect(partialRes.body.remainingAmount).toBe(REMAINDER_AFTER_PARTIAL);
+    expect(rpc.submitSignedTx).toHaveBeenCalledTimes(1);
+
+    // The session itself reports the decremented remaining balance.
+    const getRes = await request(app).get(`/api/escrow/${orderId}`).expect(200);
+    expect(getRes.body.status).toBe('deposited');
+    expect(getRes.body.session.remainingAmount).toBe(REMAINDER_AFTER_PARTIAL);
+
+    // Final release settles the remainder → terminal fulfilled status.
+    rpc.simulateContract.mockResolvedValueOnce(
+      { result: makeHeldRecord({ status: 'Released', remaining: 0n }) },
+    );
+    const finalXdr = buildSignedReleaseXdr(orderId, { amount: BigInt(REMAINDER_AFTER_PARTIAL) });
+    const finalRes = await request(app)
+      .post(`/api/escrow/${orderId}/release/submit`)
+      .set('Authorization', `Bearer ${RELEASE_API_KEY}`)
+      .send({ signedReleaseXdr: finalXdr });
+
+    expect(finalRes.status).toBe(200);
+    expect(finalRes.body.status).toBe('fulfilled');
+    expect(finalRes.body.remainingAmount).toBe('0');
+  });
+
+  it('400 when the release XDR amount argument is tampered away from the requested amount', async () => {
+    const rpc = createMockRpc({
+      simulateContract: jest.fn().mockResolvedValue({ result: makeHeldRecord() }),
+    });
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    // Request declares 200000000 but the signed XDR carries 250000000.
+    const tamperedXdr = buildSignedReleaseXdr(orderId, { amount: 250000000n });
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/release/submit`)
+      .set('Authorization', `Bearer ${RELEASE_API_KEY}`)
+      .send({ signedReleaseXdr: tamperedXdr, amount: PARTIAL_AMOUNT });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/amount/i);
+    expect(rpc.submitSignedTx).not.toHaveBeenCalled();
+  });
+
+  it('400 when the release XDR amount argument exceeds the session remaining amount', async () => {
+    const rpc = createMockRpc({
+      simulateContract: jest.fn().mockResolvedValue({ result: makeHeldRecord() }),
+    });
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const overXdr = buildSignedReleaseXdr(orderId, { amount: 600000000n });
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/release/submit`)
+      .set('Authorization', `Bearer ${RELEASE_API_KEY}`)
+      .send({ signedReleaseXdr: overXdr, amount: '600000000' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/remaining/i);
+    expect(rpc.submitSignedTx).not.toHaveBeenCalled();
+  });
+
+  it('400 when the release XDR omits the amount argument (legacy one-arg shape)', async () => {
+    const rpc = createMockRpc({
+      simulateContract: jest.fn().mockResolvedValue({ result: makeHeldRecord() }),
+    });
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const legacyXdr = buildSignedReleaseXdr(orderId, { omitAmount: true });
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/release/submit`)
+      .set('Authorization', `Bearer ${RELEASE_API_KEY}`)
+      .send({ signedReleaseXdr: legacyXdr });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/release argument/i);
+    expect(rpc.submitSignedTx).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/escrow/:orderId/refund — partial settlement amount', () => {
+  it('omitted amount builds the refund XDR with the full remaining amount as arg[2]', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/refund`)
+      .send({ callerAddress: MERCHANT });
+
+    expect(res.status).toBe(200);
+    expect(rpc.buildUnsignedContractTx).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'refund',
+        args: [orderId, MERCHANT, BigInt(AMOUNT)],
+        callerAddress: MERCHANT,
+      }),
+    );
+    expect(res.body.amount).toBe(AMOUNT);
+    expect(res.body.remainingAmount).toBe(AMOUNT);
+  });
+
+  it('valid partial amount is encoded as the refund amount argument', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/refund`)
+      .send({ callerAddress: PAYER, amount: PARTIAL_AMOUNT });
+
+    expect(res.status).toBe(200);
+    expect(rpc.buildUnsignedContractTx).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'refund',
+        args: [orderId, PAYER, PARTIAL_AMOUNT_BIGINT],
+        callerAddress: PAYER,
+      }),
+    );
+    expect(res.body.amount).toBe(PARTIAL_AMOUNT);
+  });
+
+  it('400 when amount exceeds the session remaining amount', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/refund`)
+      .send({ callerAddress: MERCHANT, amount: '600000000' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/remaining/i);
+  });
+
+  it('400 when amount is a non-integer string', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/refund`)
+      .send({ callerAddress: MERCHANT, amount: '12.5' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/positive integer/i);
+  });
+});
+
+describe('POST /api/escrow/:orderId/refund/submit — partial settlement', () => {
+  it('partial refund keeps the session deposited with a decremented remainingAmount; final refund ends refunded', async () => {
+    const rpc = createMockRpc({
+      submitSignedTx: jest.fn().mockResolvedValue({ txHash: TX_HASH }),
+      simulateContract: jest.fn()
+        .mockResolvedValueOnce({ result: makeHeldRecord() })                                   // deposit confirm
+        .mockResolvedValueOnce({ result: makeHeldRecord({ remaining: BigInt(REMAINDER_AFTER_PARTIAL) }) }), // partial refund confirm
+    });
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    // Merchant refunds part of the held balance voluntarily.
+    const partialXdr = buildSignedRefundXdr(orderId, MERCHANT, merchantKp, { amount: PARTIAL_AMOUNT_BIGINT });
+    const partialRes = await request(app)
+      .post(`/api/escrow/${orderId}/refund/submit`)
+      .send({ signedRefundXdr: partialXdr, callerAddress: MERCHANT, amount: PARTIAL_AMOUNT });
+
+    expect(partialRes.status).toBe(200);
+    expect(partialRes.body.status).toBe('deposited');
+    expect(partialRes.body.remainingAmount).toBe(REMAINDER_AFTER_PARTIAL);
+    expect(rpc.submitSignedTx).toHaveBeenCalledTimes(1);
+
+    const getRes = await request(app).get(`/api/escrow/${orderId}`).expect(200);
+    expect(getRes.body.status).toBe('deposited');
+    expect(getRes.body.session.remainingAmount).toBe(REMAINDER_AFTER_PARTIAL);
+
+    // Payer reclaims the remainder → terminal refunded status.
+    rpc.simulateContract.mockResolvedValueOnce(
+      { result: makeHeldRecord({ status: 'Refunded', remaining: 0n }) },
+    );
+    const finalXdr = buildSignedRefundXdr(orderId, PAYER, payerKp, { amount: BigInt(REMAINDER_AFTER_PARTIAL) });
+    const finalRes = await request(app)
+      .post(`/api/escrow/${orderId}/refund/submit`)
+      .send({ signedRefundXdr: finalXdr, callerAddress: PAYER });
+
+    expect(finalRes.status).toBe(200);
+    expect(finalRes.body.status).toBe('refunded');
+    expect(finalRes.body.remainingAmount).toBe('0');
+  });
+
+  it('400 when the refund XDR amount argument is tampered away from the requested amount', async () => {
+    const rpc = createMockRpc({
+      simulateContract: jest.fn().mockResolvedValue({ result: makeHeldRecord() }),
+    });
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const tamperedXdr = buildSignedRefundXdr(orderId, MERCHANT, merchantKp, { amount: 250000000n });
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/refund/submit`)
+      .send({ signedRefundXdr: tamperedXdr, callerAddress: MERCHANT, amount: PARTIAL_AMOUNT });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/amount/i);
+    expect(rpc.submitSignedTx).not.toHaveBeenCalled();
+  });
+
+  it('400 when the refund XDR omits the amount argument (legacy two-arg shape)', async () => {
+    const rpc = createMockRpc({
+      simulateContract: jest.fn().mockResolvedValue({ result: makeHeldRecord() }),
+    });
+    const { app } = makeApp({}, rpc);
+    const orderId = await createDepositedSession(app, rpc);
+
+    const legacyXdr = buildSignedRefundXdr(orderId, MERCHANT, merchantKp, { omitAmount: true });
+    const res = await request(app)
+      .post(`/api/escrow/${orderId}/refund/submit`)
+      .send({ signedRefundXdr: legacyXdr, callerAddress: MERCHANT });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/refund argument/i);
+    expect(rpc.submitSignedTx).not.toHaveBeenCalled();
   });
 });
 

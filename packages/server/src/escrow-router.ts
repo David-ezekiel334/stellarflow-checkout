@@ -45,11 +45,24 @@
  *
  * For release /submit:
  *   Same structural checks (1–7), method == "release", arg[0] == session.orderId,
- *   tx source == session.merchantAddress.
+ *   arg[1] (amount) == the requested settlement amount (exact bigint) and
+ *   <= session.remainingAmount, tx source == session.merchantAddress.
  *
  * For refund /submit:
  *   Same structural checks (1–7), method == "refund", arg[0] == session.orderId,
- *   arg[1] == callerAddress (payer or merchant), tx source == callerAddress.
+ *   arg[1] == callerAddress (payer or merchant), arg[2] (amount) == the
+ *   requested settlement amount (exact bigint) and <= session.remainingAmount,
+ *   tx source == callerAddress.
+ *
+ * ## Partial settlement
+ *
+ * POST /release and POST /refund accept an optional `amount` string validated
+ * exactly like the deposit amount (positive integer string) and additionally
+ * `<= session.remainingAmount`; omitting it settles the full remaining amount.
+ * After a confirmed partial operation the session stays `deposited` with a
+ * decremented `remainingAmount`; the terminal statuses (`fulfilled` /
+ * `refunded`) are mapped only when the on-chain record reports Released /
+ * Refunded.
  *
  * For extend /submit:
  *   Same structural checks (1–7), method == "extend_escrow_ttl",
@@ -93,7 +106,7 @@ class EscrowSessionStore {
   private readonly sessions = new Map<string, EscrowCheckoutSession>();
   private counter = 0n;
 
-  create(params: Omit<EscrowCheckoutSession, 'sessionId' | 'orderId' | 'status' | 'createdAt'>): EscrowCheckoutSession {
+  create(params: Omit<EscrowCheckoutSession, 'sessionId' | 'orderId' | 'status' | 'createdAt' | 'remainingAmount'>): EscrowCheckoutSession {
     this.counter += 1n;
     const sessionId = this.counter.toString();
     const orderId = generateOrderId();
@@ -101,6 +114,9 @@ class EscrowSessionStore {
       ...params,
       sessionId,
       orderId,
+      // Nothing has been released or refunded yet, so the full deposit amount
+      // is still held on-chain.
+      remainingAmount: params.amount,
       status: 'pending',
       createdAt: new Date().toISOString(),
     };
@@ -142,6 +158,35 @@ export interface EscrowRouterOptions {
 
 const MIN_TIMEOUT_LEDGERS = 1;
 const MAX_TIMEOUT_LEDGERS = 6_307_200;
+
+// ─── Settlement amount validation ────────────────────────────────────────────
+
+/**
+ * Resolve the amount for a release/refund request.
+ *
+ * `raw` is the optional `amount` field of the request body. When omitted the
+ * full remaining amount is settled. When present it is validated exactly like
+ * the deposit amount — a positive integer string in the token's smallest unit —
+ * and additionally must not exceed the session's remaining amount.
+ */
+function resolveSettlementAmount(
+  raw: unknown,
+  session: EscrowCheckoutSession,
+): { ok: true; amount: string } | { ok: false; error: string } {
+  if (raw === undefined) {
+    return { ok: true, amount: session.remainingAmount };
+  }
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw) || BigInt(raw) <= 0n) {
+    return { ok: false, error: 'amount must be a positive integer string (token smallest unit), or omitted to settle the full remaining amount' };
+  }
+  if (BigInt(raw) > BigInt(session.remainingAmount)) {
+    return {
+      ok: false,
+      error: `amount must not exceed the session's remaining amount (${session.remainingAmount}); omit it to settle the full remaining amount`,
+    };
+  }
+  return { ok: true, amount: raw };
+}
 
 // ─── Router factory ───────────────────────────────────────────────────────────
 
@@ -404,7 +449,11 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      store.update(orderId, { status: 'deposited', payerUnlockLedger: record.deposited_at + record.timeout_ledgers });
+      store.update(orderId, {
+        status: 'deposited',
+        payerUnlockLedger: record.deposited_at + record.timeout_ledgers,
+        remainingAmount: record.remaining.toString(),
+      });
       res.json({ txHash, status: 'deposited', orderId });
     } catch (err) {
       inFlight.delete(req.params.orderId ?? '');
@@ -444,10 +493,26 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      const { unsignedXdr, networkPassphrase: passphrase } =
-        await escrowClient!.buildReleaseXdr(session.orderId, merchantAddress);
+      // Optional partial-settlement amount: omitted → full remaining amount.
+      const releaseAmount = resolveSettlementAmount(
+        (req.body as Record<string, unknown>)['amount'],
+        session,
+      );
+      if (!releaseAmount.ok) {
+        res.status(400).json({ error: releaseAmount.error });
+        return;
+      }
 
-      res.json({ unsignedReleaseXdr: unsignedXdr, networkPassphrase: passphrase, orderId });
+      const { unsignedXdr, networkPassphrase: passphrase } =
+        await escrowClient!.buildReleaseXdr(session.orderId, merchantAddress, BigInt(releaseAmount.amount));
+
+      res.json({
+        unsignedReleaseXdr: unsignedXdr,
+        networkPassphrase: passphrase,
+        orderId,
+        amount: releaseAmount.amount,
+        remainingAmount: session.remainingAmount,
+      });
     } catch (err) {
       handleEscrowError(err, res, 'POST /escrow/:orderId/release');
     }
@@ -477,6 +542,17 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
+      // Optional partial-settlement amount: omitted → full remaining amount.
+      // The submitted XDR must carry exactly this amount as its release argument.
+      const releaseAmount = resolveSettlementAmount(
+        (req.body as Record<string, unknown>)['amount'],
+        session,
+      );
+      if (!releaseAmount.ok) {
+        res.status(400).json({ error: releaseAmount.error });
+        return;
+      }
+
       if (inFlight.has(orderId + ':release')) {
         res.status(409).json({ error: 'Release submission already in progress' });
         return;
@@ -496,7 +572,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      const releaseValidationError = validateReleaseArgs(tx, session, networkPassphrase);
+      const releaseValidationError = validateReleaseArgs(tx, session, BigInt(releaseAmount.amount), networkPassphrase);
       if (releaseValidationError) {
         res.status(400).json({ error: releaseValidationError });
         return;
@@ -513,8 +589,23 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       }
       inFlight.delete(orderId + ':release');
 
-      // Post-confirmation: verify Released on-chain
+      // Post-confirmation: read the on-chain record. A partial release keeps
+      // the escrow Held with a smaller remaining balance; only a record that
+      // reports Released maps to the terminal session status.
       const releaseRecord = await escrowClient!.getEscrow(session.orderId);
+      if (releaseRecord.status === 'Held') {
+        store.update(orderId, {
+          status: 'deposited',
+          remainingAmount: releaseRecord.remaining.toString(),
+        });
+        res.json({
+          txHash,
+          status: 'deposited',
+          orderId,
+          remainingAmount: releaseRecord.remaining.toString(),
+        });
+        return;
+      }
       if (releaseRecord.status !== 'Released') {
         res.status(400).json({
           error: `On-chain status is ${releaseRecord.status}, expected Released`,
@@ -523,8 +614,8 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      store.update(orderId, { status: 'fulfilled' });
-      res.json({ txHash, status: 'fulfilled', orderId });
+      store.update(orderId, { status: 'fulfilled', remainingAmount: '0' });
+      res.json({ txHash, status: 'fulfilled', orderId, remainingAmount: '0' });
     } catch (err) {
       inFlight.delete((req.params.orderId ?? '') + ':release');
       handleEscrowError(err, res, 'POST /escrow/:orderId/release/submit');
@@ -558,10 +649,26 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      const { unsignedXdr, networkPassphrase: passphrase } =
-        await escrowClient!.buildRefundXdr(session.orderId, callerAddress);
+      // Optional partial-settlement amount: omitted → full remaining amount.
+      const refundAmount = resolveSettlementAmount(
+        (req.body as Record<string, unknown>)['amount'],
+        session,
+      );
+      if (!refundAmount.ok) {
+        res.status(400).json({ error: refundAmount.error });
+        return;
+      }
 
-      res.json({ unsignedRefundXdr: unsignedXdr, networkPassphrase: passphrase, orderId });
+      const { unsignedXdr, networkPassphrase: passphrase } =
+        await escrowClient!.buildRefundXdr(session.orderId, callerAddress, BigInt(refundAmount.amount));
+
+      res.json({
+        unsignedRefundXdr: unsignedXdr,
+        networkPassphrase: passphrase,
+        orderId,
+        amount: refundAmount.amount,
+        remainingAmount: session.remainingAmount,
+      });
     } catch (err) {
       handleEscrowError(err, res, 'POST /escrow/:orderId/refund');
     }
@@ -598,6 +705,17 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
+      // Optional partial-settlement amount: omitted → full remaining amount.
+      // The submitted XDR must carry exactly this amount as its refund argument.
+      const refundAmount = resolveSettlementAmount(
+        (req.body as Record<string, unknown>)['amount'],
+        session,
+      );
+      if (!refundAmount.ok) {
+        res.status(400).json({ error: refundAmount.error });
+        return;
+      }
+
       if (inFlight.has(orderId + ':refund')) {
         res.status(409).json({ error: 'Refund submission already in progress' });
         return;
@@ -616,7 +734,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      const refundValidationError = validateRefundArgs(tx, session, callerAddress, networkPassphrase);
+      const refundValidationError = validateRefundArgs(tx, session, callerAddress, BigInt(refundAmount.amount), networkPassphrase);
       if (refundValidationError) {
         res.status(400).json({ error: refundValidationError });
         return;
@@ -633,8 +751,23 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       }
       inFlight.delete(orderId + ':refund');
 
-      // Post-confirmation: verify Refunded on-chain
+      // Post-confirmation: read the on-chain record. A partial refund keeps
+      // the escrow Held with a smaller remaining balance; only a record that
+      // reports Refunded maps to the terminal session status.
       const refundRecord = await escrowClient!.getEscrow(session.orderId);
+      if (refundRecord.status === 'Held') {
+        store.update(orderId, {
+          status: 'deposited',
+          remainingAmount: refundRecord.remaining.toString(),
+        });
+        res.json({
+          txHash,
+          status: 'deposited',
+          orderId,
+          remainingAmount: refundRecord.remaining.toString(),
+        });
+        return;
+      }
       if (refundRecord.status !== 'Refunded') {
         res.status(400).json({
           error: `On-chain status is ${refundRecord.status}, expected Refunded`,
@@ -643,8 +776,8 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      store.update(orderId, { status: 'refunded' });
-      res.json({ txHash, status: 'refunded', orderId });
+      store.update(orderId, { status: 'refunded', remainingAmount: '0' });
+      res.json({ txHash, status: 'refunded', orderId, remainingAmount: '0' });
     } catch (err) {
       inFlight.delete((req.params.orderId ?? '') + ':refund');
       handleEscrowError(err, res, 'POST /escrow/:orderId/refund/submit');
@@ -794,6 +927,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
           payer: record.payer,
           merchant: record.merchant,
           amount: record.amount.toString(),
+          remaining: record.remaining.toString(),
           token: record.token,
           status: record.status,
           deposited_at: record.deposited_at,
@@ -838,6 +972,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
           merchantAddress: latestSession.merchantAddress,
           tokenContractId: latestSession.tokenContractId,
           amount: latestSession.amount,
+          remainingAmount: latestSession.remainingAmount,
           network: latestSession.network,
           contractId: latestSession.contractId,
           createdAt: latestSession.createdAt,
@@ -1023,11 +1158,14 @@ function validateDepositArgs(
 
 /**
  * Validate a signed release transaction.
- * method == "release", arg[0] == session.orderId, tx.source == session.merchantAddress
+ * method == "release", arg[0] == session.orderId,
+ * arg[1] (amount) == the requested settlement amount (exact bigint) and must
+ * not exceed the session's remaining amount, tx.source == session.merchantAddress
  */
 function validateReleaseArgs(
   tx: import('@stellar/stellar-sdk').Transaction,
   session: EscrowCheckoutSession,
+  amount: bigint,
   _networkPassphrase: string,
 ): string | null {
   if (tx.operations.length !== 1) {
@@ -1054,8 +1192,8 @@ function validateReleaseArgs(
   }
 
   const rawArgs = ic.args;
-  if (rawArgs.length !== 1) {
-    return `Expected 1 release argument, got ${rawArgs.length}`;
+  if (rawArgs.length !== 2) {
+    return `Expected 2 release arguments (order_id, amount), got ${rawArgs.length}`;
   }
 
   const argOrderId = decodeScVal(rawArgs[0]);
@@ -1074,18 +1212,30 @@ function validateReleaseArgs(
     return `arg[0] order_id mismatch: expected ${session.orderId}, got ${actualBytes.toString('hex')}`;
   }
 
+  // arg[1]: amount (i128 → bigint) — must equal the requested settlement
+  // amount exactly and never exceed the session's remaining amount.
+  const argAmount = decodeScVal(rawArgs[1]);
+  if (typeof argAmount !== 'bigint' || argAmount !== amount) {
+    return `arg[1] amount mismatch: expected ${amount}, got ${String(argAmount)}`;
+  }
+  if (argAmount > BigInt(session.remainingAmount)) {
+    return `arg[1] amount ${argAmount} exceeds the session's remaining amount ${session.remainingAmount}`;
+  }
+
   return null;
 }
 
 /**
  * Validate a signed refund transaction.
  * method == "refund", arg[0] == session.orderId, arg[1] == callerAddress,
- * tx.source == callerAddress
+ * arg[2] (amount) == the requested settlement amount (exact bigint) and must
+ * not exceed the session's remaining amount, tx.source == callerAddress
  */
 function validateRefundArgs(
   tx: import('@stellar/stellar-sdk').Transaction,
   session: EscrowCheckoutSession,
   callerAddress: string,
+  amount: bigint,
   _networkPassphrase: string,
 ): string | null {
   if (tx.operations.length !== 1) {
@@ -1112,8 +1262,8 @@ function validateRefundArgs(
   }
 
   const rawArgs = ic.args;
-  if (rawArgs.length !== 2) {
-    return `Expected 2 refund arguments, got ${rawArgs.length}`;
+  if (rawArgs.length !== 3) {
+    return `Expected 3 refund arguments (order_id, caller, amount), got ${rawArgs.length}`;
   }
 
   const argOrderId = decodeScVal(rawArgs[0]);
@@ -1135,6 +1285,16 @@ function validateRefundArgs(
   const argCaller = decodeScVal(rawArgs[1]);
   if (typeof argCaller !== 'string' || argCaller !== callerAddress) {
     return `arg[1] caller mismatch: expected ${callerAddress}, got ${String(argCaller)}`;
+  }
+
+  // arg[2]: amount (i128 → bigint) — must equal the requested settlement
+  // amount exactly and never exceed the session's remaining amount.
+  const argAmount = decodeScVal(rawArgs[2]);
+  if (typeof argAmount !== 'bigint' || argAmount !== amount) {
+    return `arg[2] amount mismatch: expected ${amount}, got ${String(argAmount)}`;
+  }
+  if (argAmount > BigInt(session.remainingAmount)) {
+    return `arg[2] amount ${argAmount} exceeds the session's remaining amount ${session.remainingAmount}`;
   }
 
   return null;

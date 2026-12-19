@@ -46,7 +46,7 @@ The full deposit → release and deposit → refund flows were run against a liv
 
 **What this proves:** the full server HTTP lifecycle (deposit, on-chain confirmation, release, refund) works against a real Soroban contract; the 13-argument XDR validation rejects a wrong-merchant deposit with HTTP 400 before anything reaches chain; the `scValToNative` status shape `["Held"]` is decoded correctly end-to-end.
 
-**What this does NOT prove:** the timeout-based payer refund path, `extend_escrow_ttl`, event contents on-chain, any token other than native XLM, mainnet, load, or any security audit.
+**What this does NOT prove:** the timeout-based payer refund path, `extend_escrow_ttl`, partial release/refund amounts (covered by the real-XDR CI tests, not the live script, which settles full amounts), event contents on-chain, any token other than native XLM, mainnet, load, or any security audit.
 
 See [`docs/testnet-proof.md`](docs/testnet-proof.md) for the full terminal output, order IDs, build commands, and a detailed account of two bugs found and fixed earlier the same day.
 
@@ -89,17 +89,18 @@ npx ts-node scripts/escrow-testnet-demo.ts
 
 | Component | Status | Evidence |
 |-----------|--------|----------|
-| Rust escrow contract (`contracts/escrow`) | ✅ 35 unit tests (run `cargo test --locked`; see the Contracts CI badge) | `contracts/escrow/src/lib.rs`, [`contracts/escrow/README.md`](contracts/escrow/README.md) |
+| Rust escrow contract (`contracts/escrow`) | ✅ 47 unit tests (run `cargo test --locked`; see the Contracts CI badge) | `contracts/escrow/src/lib.rs`, [`contracts/escrow/README.md`](contracts/escrow/README.md) |
 | `HttpSorobanRpcClient` (real SDK integration) | ✅ implemented and unit-tested (see CI badge for current totals) | `packages/server/src/escrow-session.ts` |
 | `POST /api/escrow` + release/refund/extend submit endpoints | ✅ real-XDR supertest tests (see CI badge) | `packages/server/src/__tests__/escrow-router.test.ts` |
 | Deposit XDR: full 6-arg validation (payer/merchant/amount/token/order_id/timeout) | ✅ one test per arg | `escrow-router.test.ts` |
+| Partial release/refund: request amount validation, XDR amount-argument validation, and remaining-balance session tracking | ✅ real-XDR supertest tests | `escrow-router.test.ts` |
 | Post-confirmation on-chain record verification | ✅ mismatch test | `escrow-router.test.ts` |
 | Testnet proof script | ✅ written, typechecks | `scripts/escrow-testnet-demo.ts` |
 | Live testnet run | ✅ **Run 2026-11-23** — deposit/release (Order A) and deposit/refund (Order B) confirmed on-chain | See [Verified on Stellar testnet](#verified-on-stellar-testnet) above and [`docs/testnet-proof.md`](docs/testnet-proof.md) |
 
-Counts are not hard-coded per component to avoid staleness. As of 2026-12-17 the
-suite was **37 Rust contract tests** (`cargo test --locked` in `contracts/escrow`)
-and **451 TypeScript tests across 21 suites** (`npm test`). For the current
+Counts are not hard-coded per component to avoid staleness. As of 2026-12-20 the
+suite was **47 Rust contract tests** (`cargo test --locked` in `contracts/escrow`)
+and **532 TypeScript tests across 22 suites** (`npm test`). For the current
 numbers see the CI badges at the top of this file, or regenerate them:
 
 ```bash
@@ -139,7 +140,7 @@ using Rust stable with the `wasm32v1-none` target and stellar-cli v28.1.0.
 
 After the deposit transaction confirms on-chain, `getEscrow()` is called and the on-chain payer/merchant/amount/token are verified against the session a second time before setting status to `deposited`. A mismatch sets terminal status `mismatch` — the session is never promoted.
 
-**For release/submit and refund/submit:** same structural checks, with method == `"release"` / `"refund"`, tx source == merchant (release) or caller (refund), and the order\_id argument verified exactly.
+**For release/submit and refund/submit:** same structural checks, with method == `"release"` / `"refund"`, tx source == merchant (release) or caller (refund), the order\_id argument verified exactly, and the amount argument verified exactly against the requested settlement amount and bounded by the session's remaining amount.
 
 **What the wallet signs:** Everything. The server returns unsigned XDR; the wallet signs it; the server validates the signed XDR before submitting. The server never holds or sees a private key.
 
@@ -147,14 +148,14 @@ After the deposit transaction confirms on-chain, `getEscrow()` is called and the
 
 **Single token per order:** Each escrow session is for one SAC token contract. The token is fixed at session creation and enforced in XDR validation.
 
-**All-or-nothing:** Release transfers the full deposited amount to the merchant. Refund returns the full amount to the payer. Partial amounts are not supported in v0.2.
+**Partial settlement:** `release` and `refund` accept an optional `amount` (positive integer string in the token's smallest unit, at most the session's remaining amount). Omitting it settles the full remaining amount — the pre-partial behaviour. A partial operation transfers only that amount on-chain, keeps the session `deposited`, and decrements the session's `remainingAmount`; the first operation that settles the remainder moves the session to the terminal status (`fulfilled` / `refunded`). The server validates the requested amount and rejects any submitted XDR whose amount argument differs from the requested amount or exceeds the remaining amount.
 
-**Contract behaviour (v0.2):** The on-chain contract defines its own behaviour independently of the server; the full function/auth/error/event table is in [`contracts/escrow/README.md`](contracts/escrow/README.md). In short: `deposit` rejects `amount <= 0` (`InvalidAmount`, code 8), `payer == merchant` (`SameParty`, code 9), and `timeout_ledgers` above `MAX_TIMEOUT_LEDGERS` (`TimeoutTooLong`, code 10) — all before any token transfer or storage write. `release`/`refund` write the new status (`Released`/`Refunded`) to storage **before** the token transfer (checks-effects-interactions). Each state change emits an event (`Deposited`, `Released`, `Refunded`; the refund event records `caller`). Persistent storage entries have a TTL: `deposit`/`release`/`refund` extend it on each call, but extension is **not automatic** — for a held escrow that sits idle, a payer or keeper bot must call `extend_escrow_ttl(order_id)` before the entry is archived.
+**Contract behaviour (v0.2):** The on-chain contract defines its own behaviour independently of the server; the full function/auth/error/event table is in [`contracts/escrow/README.md`](contracts/escrow/README.md). In short: `deposit` rejects `amount <= 0` (`InvalidAmount`, code 8), `payer == merchant` (`SameParty`, code 9), and `timeout_ledgers` above `MAX_TIMEOUT_LEDGERS` (`TimeoutTooLong`, code 10) — all before any token transfer or storage write. `release(order_id, amount)` and `refund(order_id, caller, amount)` require `0 < amount <= remaining`, where `remaining` is the balance still held (initialised to the deposited amount and stored in the escrow record); they transfer exactly `amount`, decrement `remaining`, and keep the status `Held` while `remaining > 0`. The call that brings `remaining` to zero writes the terminal status (`Released`/`Refunded`) to storage **before** the token transfer (checks-effects-interactions). Each state change emits an event (`Deposited`, `Released`, `Refunded`); the settlement events carry the transferred amount and the post-operation `remaining`, and the refund event also records `caller`. Persistent storage entries have a TTL: `deposit`/`release`/`refund` extend it on each call, but extension is **not automatic** — for a held escrow that sits idle, a payer or keeper bot must call `extend_escrow_ttl(order_id)` before the entry is archived.
 
 **Timeout bounds:** The contract rejects `timeout_ledgers` above `MAX_TIMEOUT_LEDGERS` (6,307,200 ≈ 1 year at ~5 s/ledger) and has **no minimum** — passing `0` means "use the default" (`DEFAULT_TIMEOUT_LEDGERS`, 518,400 ≈ 30 days). A caller invoking the contract directly can therefore pass `0` for the default, or any value from 1 to 6,307,200. The HTTP router (`escrow-router.ts`) additionally enforces a floor of `MIN_TIMEOUT_LEDGERS` (1) when `timeoutLedgers` is supplied: omit it to use the default, or supply an integer in `[1, 6307200]`. The router never sends `0` to the contract.
 
 **Remaining limitations (v0.2):**
-- No partial refunds — refund always returns the full deposited amount
+- Partial settlement is amount-only — release/refund take a single amount per call; there is no multi-party split or arbitrary beneficiary list
 - No third-party arbitration — if merchant claims fulfilment and payer disagrees, payer must wait for timeout
 - Single token per order — one SAC token contract per escrow
 - Session store is in-memory — server restart loses escrow session state (same limitation as classic checkout)
@@ -186,9 +187,14 @@ Truthfully, from the code (see [SECURITY.md](SECURITY.md) for the full design):
   **no token whitelist** — it accepts any SAC address — so the server-side pin
   is the token protection, not the contract. A malicious token could misreport
   a transfer; see [`contracts/escrow/README.md`](contracts/escrow/README.md).
-- **No arbitration, no partial refund/release.** `release` sends the full
-  amount to the merchant; `refund` returns the full amount to the payer. There
-  is no third-party arbiter and no partial path.
+- **Partial settlement is server-validated.** `release(order_id, amount)`
+  and `refund(order_id, caller, amount)` transfer only the requested amount
+  (bounded by the stored `remaining` balance) and keep the escrow `Held` until
+  the balance reaches zero. The HTTP layer validates the requested amount like
+  the deposit amount (positive integer string, at most the session's remaining
+  balance) and rejects submitted XDR whose amount argument differs from the
+  request or exceeds the remaining balance. There is still no third-party
+  arbiter and no split across multiple beneficiaries.
 - **Payer-chosen timeout, validated by the server.** The depositor picks
   `timeout_ledgers`; the server requires it in `[1, 6307200]` when supplied
   (`escrow-router.ts`), and the contract rejects values above
@@ -622,6 +628,7 @@ Build an unsigned release XDR. Only valid after a confirmed deposit.
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `merchantAddress` | `string` | ✅ | Must match the merchant recorded in the session |
+| `amount` | `string` | ❌ | Positive integer string (token smallest unit) to release partially; must not exceed the session's remaining amount. Omit to release the full remaining amount |
 
 **Response `200 OK`:**
 
@@ -629,11 +636,17 @@ Build an unsigned release XDR. Only valid after a confirmed deposit.
 {
   "unsignedReleaseXdr": "<base64-XDR>",
   "networkPassphrase": "Test SDF Network ; September 2015",
-  "orderId": "a1b2c3d4..."
+  "orderId": "a1b2c3d4...",
+  "amount": "10000000",
+  "remainingAmount": "10000000"
 }
 ```
 
-**Errors:** `400` (invalid address), `401` (bad or missing Bearer key), `403` (address mismatch), `404` (session not found), `409` (session not in `deposited` state), `503` (escrow not configured or no key in production)
+`amount` is the settlement amount encoded into the XDR (the full remaining
+amount when the request omitted `amount`); `remainingAmount` is the balance the
+server still tracks as held before this operation.
+
+**Errors:** `400` (invalid address, invalid/oversized `amount`), `401` (bad or missing Bearer key), `403` (address mismatch), `404` (session not found), `409` (session not in `deposited` state), `503` (escrow not configured or no key in production)
 
 ---
 
@@ -648,6 +661,7 @@ Submit the wallet-signed release XDR to transfer funds from the escrow contract 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `signedReleaseXdr` | `string` | ✅ | Wallet-signed release transaction XDR |
+| `amount` | `string` | ❌ | Settlement amount the XDR is expected to carry; omit when the XDR settles the full remaining amount |
 
 **Response `200 OK`:**
 
@@ -655,11 +669,16 @@ Submit the wallet-signed release XDR to transfer funds from the escrow contract 
 {
   "txHash": "deadbeef...",
   "status": "fulfilled",
-  "orderId": "a1b2c3d4..."
+  "orderId": "a1b2c3d4...",
+  "remainingAmount": "0"
 }
 ```
 
-**Errors:** `400` (invalid/mismatched XDR, on-chain status ≠ `Released`), `401` (auth), `404` (not found), `409` (not deposited or already in progress), `503` (not configured)
+A partial release returns `"status": "deposited"` with the post-operation
+`remainingAmount`; the terminal `"fulfilled"` status is returned only when the
+on-chain record reports `Released`.
+
+**Errors:** `400` (invalid/mismatched XDR — including an amount argument that differs from the requested amount or exceeds the remaining amount — or on-chain status other than `Held`/`Released`), `401` (auth), `404` (not found), `409` (not deposited or already in progress), `503` (not configured)
 
 ---
 
@@ -674,6 +693,7 @@ Build an unsigned refund XDR. Can be called by either the payer or the merchant.
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `callerAddress` | `string` | ✅ | Stellar public key of the caller — must be the payer or merchant for this session |
+| `amount` | `string` | ❌ | Positive integer string (token smallest unit) to refund partially; must not exceed the session's remaining amount. Omit to refund the full remaining amount |
 
 **Response `200 OK`:**
 
@@ -681,11 +701,13 @@ Build an unsigned refund XDR. Can be called by either the payer or the merchant.
 {
   "unsignedRefundXdr": "<base64-XDR>",
   "networkPassphrase": "Test SDF Network ; September 2015",
-  "orderId": "a1b2c3d4..."
+  "orderId": "a1b2c3d4...",
+  "amount": "10000000",
+  "remainingAmount": "10000000"
 }
 ```
 
-**Errors:** `400` (invalid address), `403` (caller is neither payer nor merchant), `404` (session not found), `409` (session not in `deposited` state), `503` (escrow not configured)
+**Errors:** `400` (invalid address, invalid/oversized `amount`), `403` (caller is neither payer nor merchant), `404` (session not found), `409` (session not in `deposited` state), `503` (escrow not configured)
 
 ---
 
@@ -701,6 +723,7 @@ Submit the wallet-signed refund XDR to return funds from the escrow contract to 
 |-------|------|----------|-------------|
 | `signedRefundXdr` | `string` | ✅ | Wallet-signed refund transaction XDR |
 | `callerAddress` | `string` | ✅ | Must be the payer or merchant for this session |
+| `amount` | `string` | ❌ | Settlement amount the XDR is expected to carry; omit when the XDR settles the full remaining amount |
 
 **Response `200 OK`:**
 
@@ -708,11 +731,16 @@ Submit the wallet-signed refund XDR to return funds from the escrow contract to 
 {
   "txHash": "deadbeef...",
   "status": "refunded",
-  "orderId": "a1b2c3d4..."
+  "orderId": "a1b2c3d4...",
+  "remainingAmount": "0"
 }
 ```
 
-**Errors:** `400` (invalid/mismatched XDR, on-chain status ≠ `Refunded`), `403` (caller mismatch), `404` (not found), `409` (not deposited or already in progress), `503` (not configured)
+A partial refund returns `"status": "deposited"` with the post-operation
+`remainingAmount`; the terminal `"refunded"` status is returned only when the
+on-chain record reports `Refunded`.
+
+**Errors:** `400` (invalid/mismatched XDR — including an amount argument that differs from the requested amount or exceeds the remaining amount — or on-chain status other than `Held`/`Refunded`), `403` (caller mismatch), `404` (not found), `409` (not deposited or already in progress), `503` (not configured)
 
 ---
 
@@ -797,6 +825,7 @@ Read the current session state and the on-chain escrow record.
     "payer": "GPAY...",
     "merchant": "GMER...",
     "amount": "10000000",
+    "remaining": "10000000",
     "token": "CTOKEN...",
     "status": "Held",
     "deposited_at": 54321,
@@ -809,6 +838,7 @@ Read the current session state and the on-chain escrow record.
     "merchantAddress": "GMER...",
     "tokenContractId": "CTOKEN...",
     "amount": "10000000",
+    "remainingAmount": "10000000",
     "network": "testnet",
     "contractId": "CCONTRACT...",
     "createdAt": "2026-01-01T00:00:00.000Z"
@@ -864,7 +894,13 @@ curl -s -X POST "https://yourstore.com/api/escrow/$ORDER_ID/release/submit" \
   -H 'Content-Type: application/json' \
   -H 'Authorization: Bearer <RELEASE_API_KEY>' \
   -d "{\"signedReleaseXdr\": \"$SIGNED_RELEASE\"}"
-# → { "txHash": "...", "status": "fulfilled", "orderId": "..." }
+# → { "txHash": "...", "status": "fulfilled", "orderId": "...", "remainingAmount": "0" }
+
+# Partial settlement: pass an `amount` to /release and the same `amount` to
+# /release/submit to release only part of the held balance. The session stays
+# "deposited" and the response carries the decremented remainingAmount:
+#   /release      → { ..., "amount": "4000000", "remainingAmount": "10000000" }
+#   /release/submit → { "txHash": "...", "status": "deposited", "remainingAmount": "6000000" }
 
 # Optional: extend the escrow entry's storage TTL (payer or merchant caller).
 # The on-chain status stays "Held" and the session stays "deposited".
@@ -988,7 +1024,7 @@ cd packages/server && npm test
 | Version | Feature |
 |---|---|
 | v0.2 | Soroban escrow checkout (built, unit-tested, and live testnet run completed 2026-11-23; see [docs/testnet-proof.md](docs/testnet-proof.md)) |
-| v0.2 (future) | Escrow: partial releases/refunds (all-or-nothing in current version) |
+| Shipped in v0.2 | Escrow: partial releases/refunds (`release(order_id, amount)` / `refund(order_id, caller, amount)` with server-side amount validation and per-session remaining balance) |
 | v0.2 (future) | Escrow: third-party arbitration (no arbiter role in current version) |
 | Shipped in `@stellarflow/core` | Reflector on-chain price oracle (`ReflectorPriceSource` via `PriceSource` interface; `packages/core/src/reflector-price-source.ts`, tested in `packages/core/src/__tests__/reflector-price-source.test.ts`); demo wiring tracked separately |
 | Shipped in `@stellarflow/server` | Persistent session and idempotency stores (`SqliteSessionStore`, `SqliteIdempotencyStore`; `packages/server/src/sqlite-store.ts`, tested in `packages/server/src/__tests__/sqlite-store.test.ts`); demo wiring tracked separately |

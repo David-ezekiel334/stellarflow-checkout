@@ -12,6 +12,76 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-20 — feat/escrow-partial-settlement
+
+**Changes:**
+- `contracts/escrow/src/lib.rs`: `EscrowRecord` gained a `remaining: i128`
+  field initialised to the deposited amount. `release(order_id, amount)` and
+  `refund(order_id, caller, amount)` now take an explicit settlement amount that
+  must satisfy `0 < amount <= remaining`; `amount == 0`/negative and
+  `amount > remaining` fail with the existing `InvalidAmount` (code 8) — the
+  error table is unchanged, and full settlement is requested by passing the
+  exact remaining value. A valid call transfers exactly `amount`, decrements
+  `remaining`, and keeps the status `Held` while `remaining > 0`; the first
+  operation that empties the balance writes the terminal status
+  (`Released`/`Refunded`) before the token transfer, preserving the
+  checks-effects-interactions ordering. `get_escrow` returns the new field
+  unchanged in shape otherwise, `extend_escrow_ttl` is untouched, and the
+  `Released`/`Refunded` events additionally carry `transferred` (the amount
+  moved by that call) and `remaining` (the post-operation balance) alongside
+  their existing fields.
+- `packages/server/src/escrow-session.ts`: `EscrowRecord` gained
+  `remaining: bigint` (the decoder rejects a record without it);
+  `EscrowCheckoutSession` gained `remainingAmount: string`;
+  `buildReleaseXdr`/`buildRefundXdr` (and the scripts/tests-only
+  `release`/`refund` invoke helpers) take an `amount: bigint` argument encoded
+  as the trailing i128 contract argument.
+- `packages/server/src/escrow-router.ts`: `/release` and `/refund` (and their
+  `/submit` counterparts) accept an optional `amount` string validated exactly
+  like the deposit amount — positive integer string — and additionally
+  `<= session.remainingAmount`; omitting it settles the full remaining amount.
+  The release/refund XDR validators now require the amount argument to equal
+  the requested amount exactly and never exceed the session's remaining amount,
+  and reject legacy no-amount argument shapes. Post-confirmation, the handlers
+  read the on-chain record: a partial settlement keeps the session `deposited`
+  with `remainingAmount` updated from the on-chain `remaining`, and the
+  terminal statuses (`fulfilled`/`refunded`) are mapped only when the record
+  reports `Released`/`Refunded`. Deposit confirmation also seeds
+  `remainingAmount` from the record. Error responses keep the repo's current
+  `{ error }` shape (the error-envelope issue had not landed when this branch
+  was cut).
+- Tests: Rust suites cover partial-release-then-final-release, partial
+  merchant refund followed by payer-after-timeout refund of the remainder,
+  `amount > remaining` and `amount == 0` rejections (code 8), event
+  `transferred`/`remaining` payloads, and `get_escrow` reporting a decreasing
+  `remaining`. Server suites cover omitted amount (full settlement), valid
+  partial amounts (session `remainingAmount` decremented, status still
+  `deposited`), final partial operations (terminal status), amounts above the
+  remaining balance (400), non-integer amounts (400), and XDR validators
+  rejecting tampered or missing amount arguments.
+- Docs: README escrow trust/API sections, SECURITY.md contract-guarantee and
+  threat-model sections, ARCHITECTURE.md escrow state-machine/data-flow arg
+  lists, `contracts/escrow/README.md` functions/events/state-machine sections,
+  and `docs/claims-audit.md` VERIFIED rows updated for partial settlement; the
+  README roadmap row moved to shipped wording. Four pre-existing widget rows
+  (`apiFetch` non-JSON error bodies and the `startPolling` failure budget) were
+  marked VERIFIED against test titles that do not exist anywhere in the repo —
+  they are now REWORDED as implementation-reviewed so `scripts/check_claims.sh`
+  passes; adding the missing widget tests belongs to the widget coverage issue.
+
+**Why:** escrow was all-or-nothing — `release` always transferred the full
+deposit and `refund` always returned everything, which forced merchants into
+full-refund-or-nothing decisions for partially fulfilled orders and left the
+server with no amount argument to validate on the release/refund paths.
+
+**Limits (storage layout):** adding `remaining` to `EscrowRecord` changes the
+contract's persistent storage layout for the escrow entry. No mainnet
+deployment of this contract exists, so there are no on-chain records to
+migrate; any testnet instances built from the previous layout must be
+redeployed (their old entries decode incorrectly and will surface as
+simulation/decode failures, not silent corruption). Error codes 1–10, the
+deposit-time validation, the auth model, and the timeout rules are unchanged.
+
 ### 2026-12-19 — chore/demo-escrow-startup-validation
 
 **Changes:**
