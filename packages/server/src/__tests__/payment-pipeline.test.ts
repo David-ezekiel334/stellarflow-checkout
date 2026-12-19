@@ -303,7 +303,7 @@ describe('Horizon payment pipeline — flagged payments', () => {
     }));
 
     const updated = await manager.getSession(session.orderId);
-    expect(updated!.status).toBe('review_required');
+    expect(updated!.status).toBe('underpayment');
     expect(webhookEvents[0].type).toBe('payment.underpayment');
 
     listener.stop();

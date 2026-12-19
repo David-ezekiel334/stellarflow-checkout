@@ -228,6 +228,35 @@ export class SessionManager {
     }
   }
 
+  /**
+   * Fire a payment.review_required webhook for an already-terminal session
+   * WITHOUT updating the stored status.
+   *
+   * Used when a late payment arrives for an expired session: the merchant
+   * must learn about it, but the session status must stay as 'expired'.
+   */
+  async fireReviewWebhookOnly(
+    orderId: bigint,
+    txHash: string,
+    reason: string,
+    reviewStatus: 'review_required' | 'underpayment' | 'wrong_asset',
+  ): Promise<void> {
+    const session = await this.store.get(orderId);
+    if (!session) return;
+
+    const eventType =
+      reviewStatus === 'underpayment'
+        ? 'payment.underpayment'
+        : 'payment.review_required';
+
+    await this.fireWebhook({
+      type: eventType,
+      session,
+      txHash,
+      reason,
+    });
+  }
+
   private async fireWebhook(event: WebhookEvent): Promise<void> {
     for (let i = 0; i < this.webhookHandlers.length; i++) {
       try {

@@ -100,7 +100,7 @@ describe('PaymentProcessor — end-to-end flow', () => {
     await processor.process(makeEvent({ amount: '50.0000000' }));
 
     const session = await manager.getSession(1n);
-    expect(session!.status).toBe('review_required');
+    expect(session!.status).toBe('underpayment');
     expect(webhookEvents[0].type).toBe('payment.underpayment');
   });
 
@@ -211,5 +211,94 @@ describe('SessionManager', () => {
 
     const sessions = await manager.listSessions();
     expect(sessions).toHaveLength(2);
+  });
+});
+
+describe('PaymentProcessor — expired session late-payment surfacing', () => {
+  it('a matched payment on an expired session fires a review webhook but keeps status expired', async () => {
+    const store = new InMemorySessionStore();
+    const idempotencyStore = new InMemoryIdempotencyStore();
+    const manager = new SessionManager(store);
+    const processor = new PaymentProcessor(manager, { idempotencyStore });
+
+    const webhookEvents: WebhookEvent[] = [];
+    manager.onWebhook((e) => { webhookEvents.push(e); });
+
+    // Create an expired session
+    const session = await manager.createSession({
+      asset: { code: 'XLM' },
+      amount: '100.0000000',
+      destination: MERCHANT,
+      expiresAt: NOW - 10_000, // already expired
+      network: 'testnet',
+      label: 'Expired Order',
+    });
+    await store.updateStatus(session.orderId, 'expired');
+
+    // Send a correct payment
+    await processor.process(makeEvent({ memo: { type: 'id', value: session.orderId } }));
+
+    // Status must remain expired
+    const updated = await manager.getSession(session.orderId);
+    expect(updated!.status).toBe('expired');
+
+    // A review webhook must have been fired
+    expect(webhookEvents).toHaveLength(1);
+    expect(webhookEvents[0].type).toBe('payment.review_required');
+  });
+
+  it('a wrong-asset late payment on an expired session fires a review webhook', async () => {
+    const store = new InMemorySessionStore();
+    const idempotencyStore = new InMemoryIdempotencyStore();
+    const manager = new SessionManager(store);
+    const processor = new PaymentProcessor(manager, { idempotencyStore });
+
+    const webhookEvents: WebhookEvent[] = [];
+    manager.onWebhook((e) => { webhookEvents.push(e); });
+
+    const session = await manager.createSession({
+      asset: { code: 'XLM' },
+      amount: '100.0000000',
+      destination: MERCHANT,
+      expiresAt: NOW - 10_000,
+      network: 'testnet',
+    });
+    await store.updateStatus(session.orderId, 'expired');
+
+    await processor.process(makeEvent({
+      memo: { type: 'id', value: session.orderId },
+      asset: { code: 'USDC', issuer: USDC_ISSUER },
+    }));
+
+    const updated = await manager.getSession(session.orderId);
+    expect(updated!.status).toBe('expired');
+
+    expect(webhookEvents).toHaveLength(1);
+    expect(webhookEvents[0].type).toBe('payment.review_required');
+  });
+
+  it('a duplicate late payment on an expired session does not fire a second webhook', async () => {
+    const store = new InMemorySessionStore();
+    const idempotencyStore = new InMemoryIdempotencyStore();
+    const manager = new SessionManager(store);
+    const processor = new PaymentProcessor(manager, { idempotencyStore });
+
+    const webhookEvents: WebhookEvent[] = [];
+    manager.onWebhook((e) => { webhookEvents.push(e); });
+
+    const session = await manager.createSession({
+      asset: { code: 'XLM' },
+      amount: '100.0000000',
+      destination: MERCHANT,
+      expiresAt: NOW - 10_000,
+      network: 'testnet',
+    });
+    await store.updateStatus(session.orderId, 'expired');
+
+    const event = makeEvent({ memo: { type: 'id', value: session.orderId } });
+    await processor.process(event);
+    await processor.process(event); // duplicate: same txHash
+
+    expect(webhookEvents).toHaveLength(1);
   });
 });

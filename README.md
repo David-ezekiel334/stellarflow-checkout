@@ -478,6 +478,9 @@ manager.onWebhook((event) => {
       flagForReview(event.session.orderId, event.reason);
       break;
     case 'payment.review_required':
+      // Also fires when a payment arrives for an already-expired session.
+      // In that case event.session.status is 'expired' and the stored status
+      // is NOT changed — the merchant must decide manually.
       flagForReview(event.session.orderId, event.reason);
       break;
   }
@@ -675,10 +678,10 @@ cd packages/server && npm test
    The remaining gap is wiring them into the demo server, which is tracked separately.
 
 5. **No time-based session expiry sweep for pending sessions.** A `setInterval` sweep
-   in the demo server already transitions `submitting` sessions past `expiresAt` to
-   `expired`, and the `GET /api/checkout/:id` endpoint transitions `submitting`
-   sessions on read. The remaining gap is expiring sessions still in `pending` status,
-   which is tracked separately.
+   in the demo server already transitions both `pending` and `submitting` sessions past
+   `expiresAt` to `expired`, and the `GET /api/checkout/:id` endpoint also transitions
+   both statuses on read. Sessions in either status that have passed their quote window
+   are expired automatically — no manual intervention required.
 
 6. **Soroban escrow: live testnet run completed 2026-11-23.** The server
    validates every XDR argument and verifies the on-chain record after confirmation.
