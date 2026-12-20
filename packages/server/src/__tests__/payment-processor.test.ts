@@ -118,12 +118,14 @@ describe('PaymentProcessor — end-to-end flow', () => {
     expect(overpaid.excessStroops).toBe(500_000_000n);
   });
 
-  it('does not re-process an already-overpaid session', async () => {
+  it('fires a review webhook for a second (different txHash) payment on an already-overpaid session, status stays overpaid', async () => {
     const { processor, manager, webhookEvents } = await makeSetup();
-    await processor.process(makeEvent({ amount: '150.0000000' })); // marks overpaid
+    await processor.process(makeEvent({ amount: '150.0000000' })); // marks overpaid (2 webhooks: confirmed + overpaid)
     await processor.process(makeEvent({ txHash: 'different_hash', amount: '150.0000000' }));
 
-    expect(webhookEvents).toHaveLength(2); // only the first confirmation pair
+    // 3 total: payment.confirmed, payment.overpaid, then payment.review_required for the second tx
+    expect(webhookEvents).toHaveLength(3);
+    expect(webhookEvents[2].type).toBe('payment.review_required');
     const session = await manager.getSession(1n);
     expect(session!.status).toBe('overpaid'); // not changed
   });
@@ -139,14 +141,16 @@ describe('PaymentProcessor — end-to-end flow', () => {
     expect(webhookEvents[0].type).toBe('payment.review_required');
   });
 
-  it('does not re-process an already-paid session', async () => {
+  it('fires a review webhook for a second (different txHash) payment on an already-paid session', async () => {
     const { processor, manager, webhookEvents } = await makeSetup();
     await processor.process(makeEvent());
     // Session is now 'paid'. A second different txHash arrives.
     await processor.process(makeEvent({ txHash: 'different_hash' }));
 
-    // Should still only have one webhook event
-    expect(webhookEvents).toHaveLength(1);
+    // Two webhook events: payment.confirmed for the first, payment.review_required for the second
+    expect(webhookEvents).toHaveLength(2);
+    expect(webhookEvents[0].type).toBe('payment.confirmed');
+    expect(webhookEvents[1].type).toBe('payment.review_required');
     const session = await manager.getSession(1n);
     expect(session!.status).toBe('paid'); // not changed
   });
@@ -300,5 +304,127 @@ describe('PaymentProcessor — expired session late-payment surfacing', () => {
     await processor.process(event); // duplicate: same txHash
 
     expect(webhookEvents).toHaveLength(1);
+  });
+});
+
+describe('PaymentProcessor — additional payments for already-terminal sessions (#159)', () => {
+  async function makeTerminalSetup(terminalStatus: 'paid' | 'overpaid' | 'underpayment' | 'wrong_asset' | 'review_required') {
+    const store = new InMemorySessionStore();
+    const idempotencyStore = new InMemoryIdempotencyStore();
+    const manager = new SessionManager(store);
+    const processor = new PaymentProcessor(manager, { idempotencyStore });
+
+    const webhookEvents: WebhookEvent[] = [];
+    manager.onWebhook((e) => { webhookEvents.push(e); });
+
+    const session = await manager.createSession({
+      asset: { code: 'XLM' },
+      amount: '100.0000000',
+      destination: MERCHANT,
+      expiresAt: NOW + 300_000,
+      network: 'testnet',
+      label: 'Order',
+    });
+    // Manually set the terminal status (bypass normal processor flow)
+    await store.updateStatus(session.orderId, terminalStatus);
+
+    return { store, idempotencyStore, manager, processor, webhookEvents, session };
+  }
+
+  it('a second matching payment (new txHash) for a paid session fires exactly one review webhook and leaves the status paid', async () => {
+    const { processor, manager, webhookEvents, session } = await makeTerminalSetup('paid');
+
+    await processor.process(makeEvent({
+      txHash: 'second_payment_hash',
+      memo: { type: 'id', value: session.orderId },
+    }));
+
+    const updated = await manager.getSession(session.orderId);
+    expect(updated!.status).toBe('paid'); // unchanged
+    expect(webhookEvents).toHaveLength(1);
+    expect(webhookEvents[0].type).toBe('payment.review_required');
+  });
+
+  it('a top-up for an underpayment session fires a review webhook and leaves the status underpayment', async () => {
+    const { processor, manager, webhookEvents, session } = await makeTerminalSetup('underpayment');
+
+    await processor.process(makeEvent({
+      txHash: 'topup_hash',
+      memo: { type: 'id', value: session.orderId },
+    }));
+
+    const updated = await manager.getSession(session.orderId);
+    expect(updated!.status).toBe('underpayment'); // unchanged
+    expect(webhookEvents).toHaveLength(1);
+    expect(webhookEvents[0].type).toBe('payment.review_required');
+  });
+
+  it('a replayed txHash for a paid session fires nothing (idempotency)', async () => {
+    const store = new InMemorySessionStore();
+    const idempotencyStore = new InMemoryIdempotencyStore();
+    const manager = new SessionManager(store);
+    const processor = new PaymentProcessor(manager, { idempotencyStore });
+
+    const webhookEvents: WebhookEvent[] = [];
+    manager.onWebhook((e) => { webhookEvents.push(e); });
+
+    // First, process the original payment to register the txHash in the idempotency store
+    const session = await manager.createSession({
+      asset: { code: 'XLM' },
+      amount: '100.0000000',
+      destination: MERCHANT,
+      expiresAt: NOW + 300_000,
+      network: 'testnet',
+    });
+    await processor.process(makeEvent({ memo: { type: 'id', value: session.orderId } }));
+    // Session is now paid, webhookEvents has 1 entry (payment.confirmed)
+    expect(webhookEvents).toHaveLength(1);
+
+    // Replay the exact same txHash
+    await processor.process(makeEvent({ memo: { type: 'id', value: session.orderId } }));
+
+    // No additional webhook should fire
+    expect(webhookEvents).toHaveLength(1);
+    const updated = await manager.getSession(session.orderId);
+    expect(updated!.status).toBe('paid');
+  });
+
+  it('a payment with a different memo (wrong session) produces nothing', async () => {
+    const { processor, webhookEvents } = await makeTerminalSetup('paid');
+
+    await processor.process(makeEvent({
+      txHash: 'unrelated_hash',
+      memo: { type: 'id', value: 9999n }, // no session with this orderId
+    }));
+
+    expect(webhookEvents).toHaveLength(0);
+  });
+
+  it('additional payment for a wrong_asset session fires review webhook and leaves status unchanged', async () => {
+    const { processor, manager, webhookEvents, session } = await makeTerminalSetup('wrong_asset');
+
+    await processor.process(makeEvent({
+      txHash: 'extra_hash',
+      memo: { type: 'id', value: session.orderId },
+    }));
+
+    const updated = await manager.getSession(session.orderId);
+    expect(updated!.status).toBe('wrong_asset'); // unchanged
+    expect(webhookEvents).toHaveLength(1);
+    expect(webhookEvents[0].type).toBe('payment.review_required');
+  });
+
+  it('additional payment for a review_required session fires review webhook and leaves status unchanged', async () => {
+    const { processor, manager, webhookEvents, session } = await makeTerminalSetup('review_required');
+
+    await processor.process(makeEvent({
+      txHash: 'extra_review_hash',
+      memo: { type: 'id', value: session.orderId },
+    }));
+
+    const updated = await manager.getSession(session.orderId);
+    expect(updated!.status).toBe('review_required'); // unchanged
+    expect(webhookEvents).toHaveLength(1);
+    expect(webhookEvents[0].type).toBe('payment.review_required');
   });
 });

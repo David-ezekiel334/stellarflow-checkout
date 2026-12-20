@@ -59,6 +59,10 @@ export interface DemoApp {
   app: express.Express;
   /** Call to clear the sweep interval (and optionally close SQLite stores) */
   cleanup: () => void;
+  /** The SessionManager wired into the checkout and escrow routers */
+  sessionManager: SessionManager;
+  /** The PaymentProcessor wired to sessionManager — pass to the Horizon listener */
+  paymentProcessor: PaymentProcessor;
 }
 
 // ─── buildDemoApp ─────────────────────────────────────────────────────────────
@@ -141,9 +145,6 @@ export function buildDemoApp(config: DemoConfig, deps: DemoAppDeps = {}): DemoAp
     sessionManager,
     sqliteIdempotencyStore ? { idempotencyStore: sqliteIdempotencyStore } : {},
   );
-
-  // Expose paymentProcessor so server.ts can wire the Horizon listener.
-  void paymentProcessor; // used by callers via returned app routes
 
   // ─── Express app ────────────────────────────────────────────────────────────
 
@@ -272,5 +273,5 @@ export function buildDemoApp(config: DemoConfig, deps: DemoAppDeps = {}): DemoAp
     }
   }
 
-  return { app, cleanup };
+  return { app, cleanup, sessionManager, paymentProcessor };
 }

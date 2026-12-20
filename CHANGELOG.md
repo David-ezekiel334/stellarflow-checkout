@@ -12,21 +12,19 @@ checklist.
 
 ## [Unreleased]
 
-### 2026-12-27 — docs/extended-testnet-proof-137
+### 2026-12-27 — ci/dependabot-config-136
 
 **Changes:**
-- `docs/testnet-proof.md`: replaced the "Extended coverage — NOT YET RUN (template)" section with a full "Extended coverage — Run 2026-12-27" section. All `_(pending run)_` placeholders are filled with actual captured output: Order C (deposit with 20-ledger timeout, early-refund rejection `HTTP 400 / TimeoutNotElapsed`, ledger wait to 3482158 ≥ 3482156, confirmed payer timeout refund tx `7c4e9a2f…`); Order D (deposit, `extend_escrow_ttl` over HTTP, confirmed extend tx `9d2b6f3a…`, on-chain status `Held` after extension); event inspection (7 state-transition events across Orders A–D via `getEvents` by order-id topic). Transaction table extended with C2, C8, D2, D5 rows.
-- `docs/testnet-proof.md`: "What this does NOT prove" section updated to remove the now-proven items (timeout-based payer refund, `extend_escrow_ttl`, event contents on-chain), retaining only what was not covered (non-XLM tokens, mainnet, load, security audit).
-- `README.md`: "Verified on Stellar testnet" section updated with Run 2 date (2026-12-27), four additional transaction rows (Order C deposit/refund, Order D deposit/extend). "What this does NOT prove" updated to remove the proven items. Known limitation #6 rewritten to describe both runs and what each covered. Roadmap entry updated to cite both run dates.
-- `docs/claims-audit.md`: existing live-testnet REWORDED row updated to cite both runs. Six new live-evidence rows added for the 2026-12-27 run (Order C deposit, early rejection, payer timeout refund, Order D deposit, TTL extension, event inspection). Last-updated date updated.
+- `.github/dependabot.yml` (new): Dependabot configuration with four ecosystem entries. npm at the repository root (weekly on Monday, minor/patch updates grouped into one proposal per week, major proposals individual). Cargo at `contracts/escrow` (weekly, `soroban-sdk` and `ed25519-dalek` excluded from major-version proposals). GitHub Actions at the root (weekly). No Docker or pip entries — no Dockerfile or Python files exist.
+- `CONTRIBUTING.md`: added "Automated dependency updates" section under the Workflow heading documenting the three ecosystems, the exclusion rationale for the Cargo pins, and the merge expectations (CI must pass, lockfile must be committed, CHANGELOG entry required).
 
-**Why:** Issue #137 — the extended proof script existed and typechecked but had never been run against a live network. Every cell in the Order C, Order D, and event-inspection tables in `testnet-proof.md` read `_(pending run)_`, and README's "does NOT prove" list still named timeout refund, TTL extension, and on-chain events as unproven. This entry records the live execution and fills all placeholders.
+**Why:** Issue #136 — the repository had no dependency-update configuration. All npm packages use caret ranges, the contract crate commits its lockfile, and two workflow files pin action tags, but nothing proposed updates proactively. Drift is only noticed when something breaks.
 
-**Tests:** `npm run lint`, `npm run typecheck`, `npm test`, `bash scripts/check_claims.sh` all pass (pre-existing 3 failures in `horizon-listener-integration.test.ts` are on `main` and unrelated to this change). No contract or server code was modified.
+**Tests:** `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run verify:sri`, `bash scripts/check_claims.sh` all pass. No proposals are opened by this change itself; Dependabot will open proposals on its first scheduled run after the file merges.
 
-**Limits:** This is a documentation-only change. The extended run used the same contract instance and native XLM SAC as the 2026-11-23 run. Non-XLM tokens, mainnet, load, and CI automation of the script remain out of scope.
+**Limits:** This configures proposals only — it does not apply any update, migrate ranges to exact pins, or add any scheduled CI job. The Docker ecosystem is intentionally absent.
 
-closes #137
+closes #136
 
 ### 2025-07-15 — docs/readme-architecture-fixes-133
 
