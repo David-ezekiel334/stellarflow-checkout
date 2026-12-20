@@ -2264,6 +2264,158 @@ mod tests {
     ///
     /// This test is the per-address-auth counterpart to the existing
     /// `test_payer_refund_before_timeout_fails` (which uses mock_all_auths).
+    // ─── Issue #128: refund amount boundaries and error-code numbering ────
+
+    /// refund() with an amount above the remaining balance fails with
+    /// InvalidAmount (8) and leaves the record and balances unchanged.
+    #[test]
+    fn test_refund_amount_above_remaining_rejected() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+        let token_client = token::Client::new(&env, &token_addr);
+
+        let oid = order_id(&env, 110);
+        client.deposit(&payer, &merchant, &500, &token_addr, &oid, &0);
+
+        // 501 exceeds the 500-token remaining balance
+        let err = client
+            .try_refund(&oid, &merchant, &501)
+            .unwrap_err()
+            .unwrap();
+        assert_eq!(err, EscrowError::InvalidAmount);
+
+        // Record and balances are unchanged
+        assert_eq!(token_client.balance(&payer), 500);
+        assert_eq!(token_client.balance(&contract_id), 500);
+        let record = client.get_escrow(&oid);
+        assert_eq!(record.status, EscrowStatus::Held);
+        assert_eq!(record.remaining, 500);
+    }
+
+    /// release() with a negative amount fails with InvalidAmount (8) before
+    /// any transfer — negative amounts are caught by the `amount <= 0` guard.
+    #[test]
+    fn test_release_negative_amount_rejected() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+        let token_client = token::Client::new(&env, &token_addr);
+
+        let oid = order_id(&env, 111);
+        client.deposit(&payer, &merchant, &100, &token_addr, &oid, &0);
+
+        let err = client.try_release(&oid, &-1).unwrap_err().unwrap();
+        assert_eq!(err, EscrowError::InvalidAmount);
+
+        assert_eq!(token_client.balance(&merchant), 0);
+        assert_eq!(token_client.balance(&contract_id), 100);
+        let record = client.get_escrow(&oid);
+        assert_eq!(record.status, EscrowStatus::Held);
+        assert_eq!(record.remaining, 100);
+    }
+
+    /// refund() with a negative amount fails with InvalidAmount (8) before
+    /// any transfer — negative amounts are caught by the `amount <= 0` guard.
+    #[test]
+    fn test_refund_negative_amount_rejected() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+        let token_client = token::Client::new(&env, &token_addr);
+
+        let oid = order_id(&env, 112);
+        client.deposit(&payer, &merchant, &100, &token_addr, &oid, &0);
+
+        let err = client
+            .try_refund(&oid, &merchant, &-1)
+            .unwrap_err()
+            .unwrap();
+        assert_eq!(err, EscrowError::InvalidAmount);
+
+        assert_eq!(token_client.balance(&payer), 900);
+        assert_eq!(token_client.balance(&contract_id), 100);
+        let record = client.get_escrow(&oid);
+        assert_eq!(record.status, EscrowStatus::Held);
+        assert_eq!(record.remaining, 100);
+    }
+
+    /// refund() with amount == remaining settles terminally: status Refunded,
+    /// remaining == 0, and all funds returned to the payer.
+    /// Mirrors test_deposit_release_happy_path on the refund side.
+    #[test]
+    fn test_refund_exact_remaining_settles_terminally() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+        mint(&env, &token_addr, &admin, &payer, 1_000);
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+        let token_client = token::Client::new(&env, &token_addr);
+
+        let oid = order_id(&env, 113);
+        client.deposit(&payer, &merchant, &500, &token_addr, &oid, &0);
+
+        // Merchant refunds exactly the remaining balance — full settlement
+        client.refund(&oid, &merchant, &500);
+
+        assert_eq!(token_client.balance(&payer), 1_000);
+        assert_eq!(token_client.balance(&contract_id), 0);
+        let record = client.get_escrow(&oid);
+        assert_eq!(record.status, EscrowStatus::Refunded);
+        assert_eq!(record.remaining, 0);
+    }
+
+    /// Every EscrowError variant's discriminant matches the numeric code in the
+    /// contracts/escrow/README.md error-code table and the TypeScript
+    /// ESCROW_ERROR_CODES map in packages/server/src/escrow-session.ts.
+    ///
+    /// If this test fails after renumbering a variant, update the README table,
+    /// the TypeScript map, and the HTTP-status mapping in escrow-router.ts
+    /// together so the cross-language contract stays consistent.
+    #[test]
+    fn test_error_code_numbering() {
+        assert_eq!(EscrowError::AlreadyExists as u32, 1);
+        assert_eq!(EscrowError::NotFound as u32, 2);
+        assert_eq!(EscrowError::AlreadyReleased as u32, 3);
+        assert_eq!(EscrowError::AlreadyRefunded as u32, 4);
+        assert_eq!(EscrowError::NotMerchant as u32, 5);
+        assert_eq!(EscrowError::NotAuthorized as u32, 6);
+        assert_eq!(EscrowError::TimeoutNotElapsed as u32, 7);
+        assert_eq!(EscrowError::InvalidAmount as u32, 8);
+        assert_eq!(EscrowError::SameParty as u32, 9);
+        assert_eq!(EscrowError::TimeoutTooLong as u32, 10);
+    }
+
     #[test]
     fn test_payer_refund_before_timeout_rejected_with_real_auth() {
         let env = Env::default();

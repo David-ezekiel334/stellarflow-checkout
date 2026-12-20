@@ -260,6 +260,12 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | `onReview(detail)` fires when `stellarflow:review` is dispatched from the container | `docs/good-first-issues.md` § Issue 1 | `packages/react/src/index.tsx` `StellarFlowCheckout` | `forwards stellarflow:review events to onReview with detail` | VERIFIED |
 | Event listeners are removed on unmount — no callbacks after unmount | `docs/good-first-issues.md` § Issue 1 | `packages/react/src/index.tsx` cleanup in `useEffect` | `does not call onPaid or onReview after unmount` | VERIFIED |
 | Mount → unmount → remount produces exactly one Pay button | `docs/good-first-issues.md` § Issue 1 | `packages/react/src/index.tsx` cleanup in `useEffect` | `mount → unmount → remount produces exactly one Pay button on remount` | VERIFIED |
+| `EscrowError` variant discriminants match README codes 1–10 | `contracts/escrow/README.md` error-code table | `contracts/escrow/src/lib.rs` `EscrowError` enum | `test_error_code_numbering` | VERIFIED |
+| `ESCROW_ERROR_CODES` TS values match README numeric codes | `contracts/escrow/README.md` error-code table | `packages/server/src/escrow-session.ts` `ESCROW_ERROR_CODES` | `ESCROW_ERROR_CODES values match the numeric codes in contracts/escrow/README.md` | VERIFIED |
+| refund amount above remaining balance fails with `InvalidAmount`, record and balances unchanged | Issue #128 | `contracts/escrow/src/lib.rs` `refund()` amount guard | `test_refund_amount_above_remaining_rejected` | VERIFIED |
+| negative release amount fails with `InvalidAmount` before any transfer | Issue #128 | `contracts/escrow/src/lib.rs` `release()` amount guard | `test_release_negative_amount_rejected` | VERIFIED |
+| negative refund amount fails with `InvalidAmount` before any transfer | Issue #128 | `contracts/escrow/src/lib.rs` `refund()` amount guard | `test_refund_negative_amount_rejected` | VERIFIED |
+| refund of exactly the remaining balance settles terminally (status `Refunded`, remaining `0`) | Issue #128 | `contracts/escrow/src/lib.rs` `refund()` | `test_refund_exact_remaining_settles_terminally` | VERIFIED |
 
 ---
 

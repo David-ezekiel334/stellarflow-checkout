@@ -12,6 +12,18 @@ checklist.
 
 ## [Unreleased]
 
+### 2025-07-15 — fix/escrow-refund-bounds-error-codes-128
+
+**Changes:**
+- `contracts/escrow/src/lib.rs`: added four new tests in the `#[cfg(test)]` module — `test_refund_amount_above_remaining_rejected` (refund > remaining fails with `InvalidAmount`, record and balances unchanged), `test_release_negative_amount_rejected` (negative release amount fails before any transfer), `test_refund_negative_amount_rejected` (negative refund amount fails before any transfer), `test_refund_exact_remaining_settles_terminally` (refund == remaining → `Refunded` status, `remaining == 0`), and `test_error_code_numbering` (every `EscrowError` variant's discriminant matches the README table: codes 1–10).
+- `packages/server/src/__tests__/timeout-constant-drift.test.ts`: added `ESCROW_ERROR_CODES drift guard` test suite — reads the numeric values from `ESCROW_ERROR_CODES` in `escrow-session.ts` and verifies each matches the documented table in `contracts/escrow/README.md`, catching any cross-language renumbering before it silently changes HTTP status behaviour.
+- `docs/claims-audit.md`: added VERIFIED rows for the new numbering tests.
+- `CHANGELOG.md`: this entry.
+
+**Why:** Issue #128 — refund amount boundaries above the remaining balance and negative amounts on either settlement function were untested; the error-code numbering table (codes 1–10) pinned in both the README and the TypeScript mapper had no test, so a renumbered contract variant would silently change HTTP status codes across the repository boundary.
+
+closes #128
+
 ### 2025-07-14 — fix/unified-error-shape-92
 
 **Changes:**
