@@ -12,6 +12,24 @@ checklist.
 
 ## [Unreleased]
 
+### 2025-07-15 — docs/deployment-environment-upgrade-guide-134
+
+**Changes:**
+- `docs/deployment.md` (new): covers both deployment paths — hosted via `render.yaml` (setting `MERCHANT_ADDRESS`, `ORIGIN_DOMAIN`, the disk-backed cursor path, and the production `RELEASE_API_KEY` requirement) and manual (build, start command, reverse-proxy notes, and persistent cursor/database guidance). Every claim names a file, variable, or command in the repository.
+- `docs/environment.md` (new): consolidated variable reference with one table per surface — demo server (`packages/demo/src/config.ts`), escrow router/factory (`packages/server/src/escrow-router.ts`), quote service options wiring, and the proof script header (`scripts/escrow-testnet-demo.ts`). Variables, defaults, and effects sourced directly from the code.
+- `docs/upgrades.md` (new): upgrade notes for the v0.1→v0.2 `sessionToken` addition — what changed in `POST /api/checkout` and `GET /api/checkout/:orderId`, how to store and send the token, how legacy sessions behave, and the SQLite `ALTER TABLE sessions ADD COLUMN session_token TEXT` in-place migration.
+- `packages/demo/.env.example`: added `NODE_ENV` entry (with inline explanation of its production effect) and a `Escrow testnet proof script` block documenting `SERVER_URL`, `TOKEN_CONTRACT_ID`, and cross-referencing `RELEASE_API_KEY` and `SOROBAN_RPC_URL` for the proof run.
+- `README.md`: Quick Start section now links `docs/environment.md` alongside `.env.example`; Contributing section lists the three new doc pages.
+- `CHANGELOG.md`: this entry.
+
+**Why:** Issue #134 — no document walked an operator through deploying the demo, the only variable inventory was `packages/demo/.env.example` (which omitted `NODE_ENV` and the proof script's variables), and there was no upgrade note for integrators adopting the `sessionToken` response field introduced in v0.2.
+
+**Tests:** `npm run lint`, `npm run typecheck`, `npm test` pass. `bash scripts/check_claims.sh` passes (no new behavioural claims introduced — the new files are descriptive documentation). Every variable listed in `docs/environment.md` was verified against the code that reads it.
+
+**Limits:** The deployment walkthrough documents the existing `render.yaml` manifest and common manual-deploy patterns; it does not add infrastructure-as-code or perform a live deployment. Troubleshooting entries, consolidated API endpoint reference, and runnable integration examples are tracked in separate open issues.
+
+closes #134
+
 ### 2025-07-15 — fix/react-stale-callbacks-error-event-131
 
 **Changes:**

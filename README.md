@@ -387,7 +387,8 @@ STELLAR_NETWORK=testnet
 ```
 
 All other fields have sensible defaults for testnet. See `packages/demo/.env.example`
-for the full reference.
+for the full reference, or [docs/environment.md](docs/environment.md) for the
+consolidated variable reference with defaults and effects.
 
 ### 3. Build
 
@@ -773,7 +774,13 @@ stellarflow-checkout/
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, code
+standards, and release checklist.
+
+**Additional documentation:**
+- [docs/deployment.md](docs/deployment.md) — hosted (Render) and manual deployment walkthroughs
+- [docs/environment.md](docs/environment.md) — full environment variable reference for the demo server, escrow router, and proof script
+- [docs/upgrades.md](docs/upgrades.md) — upgrade notes for integrators moving between versions
 
 ---
 
