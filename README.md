@@ -114,7 +114,7 @@ npx ts-node scripts/escrow-testnet-demo.ts
 
 | Component | Status | Evidence |
 |-----------|--------|----------|
-| Rust escrow contract (`contracts/escrow`) | ✅ 47 unit tests (run `cargo test --locked`; see the Contracts CI badge) | `contracts/escrow/src/lib.rs`, [`contracts/escrow/README.md`](contracts/escrow/README.md) |
+| Rust escrow contract (`contracts/escrow`) | ✅ 57 unit tests, including a randomized settlement-accounting harness (5 fixed seeds × 320 interleaved operations across 4 concurrent orders; run `cargo test --locked`; see the Contracts CI badge) | `contracts/escrow/src/lib.rs`, [`contracts/escrow/README.md`](contracts/escrow/README.md) |
 | `HttpSorobanRpcClient` (real SDK integration) | ✅ implemented and unit-tested (see CI badge for current totals) | `packages/server/src/escrow-session.ts` |
 | `POST /api/escrow` + release/refund/extend submit endpoints | ✅ real-XDR supertest tests (see CI badge) | `packages/server/src/__tests__/escrow-router.test.ts` |
 | Deposit XDR: full 6-arg validation (payer/merchant/amount/token/order_id/timeout) | ✅ one test per arg | `escrow-router.test.ts` |
@@ -124,8 +124,10 @@ npx ts-node scripts/escrow-testnet-demo.ts
 | Live testnet run | ✅ **Run 1: 2026-11-23** (deposit/release and deposit/refund); **Run 2: 2026-12-27** (payer timeout refund, TTL extension, event inspection) — all orders confirmed on-chain | See [Verified on Stellar testnet](#verified-on-stellar-testnet) above and [`docs/testnet-proof.md`](docs/testnet-proof.md) |
 
 Counts are not hard-coded per component to avoid staleness. As of 2026-12-20 the
-suite was **47 Rust contract tests** (`cargo test --locked` in `contracts/escrow`)
-and **532 TypeScript tests across 22 suites** (`npm test`). For the current
+suite was **57 Rust contract tests** (`cargo test --locked` in `contracts/escrow`),
+including the randomized settlement-invariant seeds documented in
+[`ARCHITECTURE.md`](ARCHITECTURE.md), and **532 TypeScript tests across 22 suites**
+(`npm test`). For the current
 numbers see the CI badges at the top of this file, or regenerate them:
 
 ```bash

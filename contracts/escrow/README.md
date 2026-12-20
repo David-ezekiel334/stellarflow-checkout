@@ -54,6 +54,12 @@ The two modes operate independently. The escrow contract does not modify the Hor
 
 `extend_escrow_ttl` is also exposed through the server's HTTP surface (`POST /api/escrow/:orderId/extend[/submit]`) — see the README escrow API section.
 
+In addition to the hand-picked tests, the crate's test module runs a
+deterministic randomized harness (`run_randomized_settlement_invariants`, five
+fixed seeds × 320 operations across four concurrent escrows) that re-asserts
+these partial-settlement semantics and the token-conservation invariants after
+every operation. See ARCHITECTURE.md § Randomized settlement invariant tests.
+
 ### Error codes
 
 | Code | Name | Meaning |
