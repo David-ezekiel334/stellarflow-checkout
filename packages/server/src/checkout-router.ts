@@ -186,13 +186,15 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
       // NOTE: status may change as a side effect of this GET call.
       // Transition both pending and submitting sessions to expired once their
       // quote window has closed, so clients get a definitive terminal state.
-      // transitionStatus guards against overwriting a newer terminal status
-      // (e.g. 'paid') set by the Horizon listener between the get() and here.
+      // markExpired uses transitionStatus internally, guarding against overwriting
+      // a newer terminal status (e.g. 'paid') set by the Horizon listener between
+      // the get() call above and here. It fires quote.expired exactly once even
+      // when the sweep races with this GET call.
       if (
         (session.status === 'pending' || session.status === 'submitting') &&
         Date.now() > session.expiresAt
       ) {
-        await sessionManager.transitionStatus(orderIdBig, ['pending', 'submitting'], 'expired');
+        await sessionManager.markExpired(orderIdBig);
         session = { ...session, status: 'expired' };
       }
 

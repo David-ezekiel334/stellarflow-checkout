@@ -284,9 +284,10 @@ export function buildDemoApp(config: DemoConfig, deps: DemoAppDeps = {}): DemoAp
     const now = Date.now();
     for (const s of sessions) {
       if ((s.status === 'pending' || s.status === 'submitting') && now > s.expiresAt) {
-        // Guard against overwriting a 'paid' status set by the Horizon listener
-        // after the snapshot was taken but before this update runs.
-        await sessionManager.transitionStatus(s.orderId, ['pending', 'submitting'], 'expired');
+        // markExpired uses transitionStatus internally, so the quote.expired
+        // webhook fires exactly once even when both the sweep and a concurrent
+        // GET call race on the same session.
+        await sessionManager.markExpired(s.orderId);
       }
     }
   }, config.sessionSweepIntervalMs);
