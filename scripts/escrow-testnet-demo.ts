@@ -74,16 +74,19 @@
  *   # 3. Run
  *   npx ts-node scripts/escrow-testnet-demo.ts
  *
- * ⚠️  LIVE RUN STATUS: Orders A/B plus the wrong-merchant negative check were run
- *     successfully on 2026-11-23 — see docs/testnet-proof.md for the full terminal
- *     output, all transaction hashes, and what was and was not covered. Order C
- *     (payer timeout refund), Order D (extend_escrow_ttl), and the getEvents
- *     inspection step are NEW and have NOT yet been executed on a live network;
- *     docs/testnet-proof.md contains a template section for recording that run.
+ * ⚠  LIVE RUN STATUS: Orders A/B plus the wrong-merchant negative check were run
+ *     successfully on 2026-11-23 — see docs/testnet-proof.md (Run 1). The full
+ *     extended script — Order C (payer timeout refund), Order D
+ *     (extend_escrow_ttl), and the getEvents inspection step — was run
+ *     successfully end-to-end on 2026-12-20 against a freshly deployed
+ *     contract instance; see docs/testnet-proof.md (Run 2) for the full
+ *     terminal output, every transaction hash, and the bugs the run surfaced
+ *     (including the getEvents topic-position fix in this file).
  */
 
+
 import fetch from 'node-fetch';
-import { Keypair, TransactionBuilder, Networks, nativeToScVal } from '@stellar/stellar-sdk';
+import { Keypair, TransactionBuilder, Networks, xdr, scValToNative } from '@stellar/stellar-sdk';
 
 // ─── Configuration ────────────────────────────────────────────────────────────
 
@@ -94,6 +97,10 @@ const NETWORK_PASSPHRASE = Networks.TESTNET;
 // Used only for the Order C ledger wait and the getEvents inspection step.
 const SOROBAN_RPC_URL =
   process.env['SOROBAN_RPC_URL'] ?? 'https://soroban-testnet.stellar.org';
+
+// Deployed escrow contract the server is running against — used to constrain
+// the getEvents inspection to this contract (client-side order-id matching).
+const ESCROW_CONTRACT_ID = process.env['ESCROW_CONTRACT_ID'] ?? '';
 
 // Native XLM SAC on testnet — override with TOKEN_CONTRACT_ID if needed
 const TOKEN_CONTRACT_ID =
@@ -114,7 +121,7 @@ const LEDGER_WAIT_MAX_MS = 20 * 60_000;
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function log(label: string, value: unknown): void {
-  console.log(`\n[${label}]`, typeof value === 'object' ? JSON.stringify(value, null, 2) : value);
+  console.log(`\n[${label}]`, typeof value === 'object' ? JSON.stringify(value, bigintSafe, 2) : value);
 }
 
 function separator(title: string): void {
@@ -236,30 +243,69 @@ async function waitForLedger(target: number): Promise<number> {
 /**
  * Base64 XDR of the ScVal topic that carries an order_id (BytesN<32>).
  * Contract events publish topics ("escrow", "<verb>", order_id) — this returns
- * the encoded order_id topic used to filter getEvents per order.
+ * the encoded order_id topic used to match getEvents results per order.
+ *
+ * ⚠ Do NOT put this value into an RPC topic filter: this RPC build accepts a
+ * topics filter only as exact per-position segment lists, and a "*" wildcard
+ * segment silently turns the whole filter into a match-all (verified live on
+ * 2026-12-20: the query returned unrelated contracts' events). Filtering by
+ * contractIds plus a client-side comparison of the decoded order-id topic is
+ * the only shape that actually constrains results.
  */
-function orderIdTopic(orderId: string): string {
-  const scVal = nativeToScVal(Buffer.from(orderId, 'hex'), { type: 'bytes' });
-  return (scVal as unknown as { toXDR: (format: string) => string }).toXDR('base64');
+function orderIdTopicHex(topicB64: string): string {
+  const decoded = decodeScValB64(topicB64);
+  return typeof decoded === 'string' ? decoded : String(decoded);
 }
 
 interface ContractEvent {
   type: string;
   contractId?: string;
+  topic?: string[];
+  value?: string;
   topics?: string[];
   data?: unknown;
 }
 
-/** Query getEvents for the contract events carrying a given order-id topic. */
-async function getEventsForOrderTopic(orderId: string, startLedger: number): Promise<ContractEvent[]> {
-  const result = await rpcCall('getEvents', {
-    startLedger: Math.max(1, startLedger),
-    filters: [{ type: 'contract', topics: [[orderIdTopic(orderId)]] }],
-  });
-  const events = (result['events'] ?? []) as unknown[];
-  return events.map((e) => asRecord(e) as unknown as ContractEvent);
+/**
+ * Decode one base64 ScVal topic/value into a readable native value.
+ * - symbols ("escrow", "deposited") → string
+ * - bytes (the 32-byte order_id) → hex string
+ * - anything else → best-effort scValToNative, raw base64 on failure
+ */
+function decodeScValB64(b64: string): unknown {
+  try {
+    const native = scValToNative(xdr.ScVal.fromXDR(b64, 'base64'));
+    if (native instanceof Uint8Array || Buffer.isBuffer(native)) {
+      return Buffer.from(native).toString('hex');
+    }
+    return native;
+  } catch {
+    return b64;
+  }
 }
 
+/** JSON.stringify replacer that survives bigint (i128 amounts). */
+function bigintSafe(_key: string, value: unknown): unknown {
+  return typeof value === 'bigint' ? value.toString() : value;
+}
+
+/** Query getEvents for the deployed contract, then match the decoded
+ * order-id topic client-side. Contract events publish topics as
+ * ["escrow", "<verb>", <order_id ScVal>], so the order id lives in topic
+ * position 2 of each returned event.
+ */
+async function getEventsForOrder(orderId: string, startLedger: number): Promise<ContractEvent[]> {
+  const filters: Record<string, unknown>[] = [{ type: 'contract' }];
+  if (ESCROW_CONTRACT_ID) filters[0]['contractIds'] = [ESCROW_CONTRACT_ID];
+  const result = await rpcCall('getEvents', {
+    startLedger: Math.max(1, startLedger),
+    filters,
+    limit: 200,
+  });
+  const events = (result['events'] ?? []) as unknown[];
+  return (events.map((e) => asRecord(e) as unknown as ContractEvent))
+    .filter((e) => (e.topic ?? []).length >= 3 && orderIdTopicHex(e.topic![2]!) === orderId);
+}
 
 /**
  * Sign an unsigned XDR with a Keypair.
@@ -603,16 +649,18 @@ async function main(): Promise<void> {
   let totalEvents = 0;
   let depositEvents = 0;
   for (const order of orders) {
-    const events = await getEventsForOrderTopic(order.orderId, eventStartLedger);
+    const events = await getEventsForOrder(order.orderId, eventStartLedger);
     console.log(`\n  Order ${order.label} (${order.orderId.slice(0, 16)}…) — ${events.length} event(s):`);
     for (const event of events) {
       totalEvents += 1;
-      if ((event.topics ?? []).length >= 2) depositEvents += 1; // verb topic present
+      // RPC returns the topic list as `topic`; decoded form: ["escrow", "<verb>", "<order-id hex>"]
+      const decodedTopics = (event.topic ?? []).map(decodeScValB64);
+      if (decodedTopics.length >= 2) depositEvents += 1; // verb topic present
       log(`order ${order.label} event`, {
         type: event.type,
         contractId: event.contractId,
-        topics: event.topics,
-        data: event.data,
+        topics: decodedTopics,
+        data: event.value === undefined ? undefined : decodeScValB64(event.value),
       });
     }
   }

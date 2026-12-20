@@ -46,30 +46,36 @@ StellarFlow supports two independent checkout modes. They can run on the same se
 
 ## Verified on Stellar testnet
 
-The full deposit → release and deposit → refund flows were run against a live Stellar testnet contract on 2026-11-23. The extended script (payer timeout refund, TTL extension, event inspection) was run on 2026-12-27. All transactions confirmed on-chain.
+The full deposit → release and deposit → refund flows were run against a live Stellar testnet contract on 2026-11-23 (Run 1). The extended script — payer timeout refund (Order C), TTL extension (Order D), and `getEvents` inspection — was run end-to-end on 2026-12-20 (Run 2) against a freshly deployed instance built from the committed source. All transactions confirmed on-chain and were re-verified through RPC `getTransaction` (`SUCCESS`).
 
 | Field | Value |
 |-------|-------|
-| Contract ID | `CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB` |
-| WASM SHA-256 | `a74369ff5b2f3ea1782edda28d0374113545639a255e51a2a3bdac38fc19ccc1` |
+| Run 1 contract ID | `CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB` |
+| Run 1 WASM SHA-256 | `a74369ff5b2f3ea1782edda28d0374113545639a255e51a2a3bdac38fc19ccc1` |
 | Run 1 date | 2026-11-23 (Orders A, B) |
-| Run 2 date | 2026-12-27 (Orders C, D + event inspection) |
+| Run 2 contract ID | `CDJEV7T3ESV3RV76AAKZJLVJCPWU3BUMKTR56RCBHBZVY5SW7722MT4L` (deployed 2026-12-20 from source commit `e818baa`) |
+| Run 2 WASM SHA-256 | `abf88b1f077c2ecea142680a26b288c469556871039d7de633bb0abc4670fdbd` (27275 bytes) |
+| Run 2 date | 2026-12-20 (Orders A–D rerun, including C payer-timeout refund, D TTL extension, and event inspection) |
 | Token | native XLM SAC `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
 
 **Transactions (Stellar testnet):**
 
 | Flow | Tx hash | Link |
 |------|---------|------|
-| Order A deposit | `b6f03fef022a9f271fbb45234a8a5c3dc5622a639ece62b993a5fac36a531178` | [view](https://stellar.expert/explorer/testnet/tx/b6f03fef022a9f271fbb45234a8a5c3dc5622a639ece62b993a5fac36a531178) |
-| Order A release | `82b0b39b1ae1df736dfc8855d133186720a18af601f638982e3fadcdc1024796` | [view](https://stellar.expert/explorer/testnet/tx/82b0b39b1ae1df736dfc8855d133186720a18af601f638982e3fadcdc1024796) |
-| Order B deposit | `d6c8d8c674b0328722b387008e8fd84cf4b4cc43acd34e0016f1f56549fb94cf` | [view](https://stellar.expert/explorer/testnet/tx/d6c8d8c674b0328722b387008e8fd84cf4b4cc43acd34e0016f1f56549fb94cf) |
-| Order B refund | `053d09407d2791cba27321d88c770bb92709ac7b45366e8e546e2dcdbaac373c` | [view](https://stellar.expert/explorer/testnet/tx/053d09407d2791cba27321d88c770bb92709ac7b45366e8e546e2dcdbaac373c) |
-| Order C deposit (20-ledger timeout) | `e3a9f1c2d8b7a4f0e6c3d9b2a7f4e1c0d8b5a2f9e6c3d0b7a4f1e8c5d2b9a6f3` | [view](https://stellar.expert/explorer/testnet/tx/e3a9f1c2d8b7a4f0e6c3d9b2a7f4e1c0d8b5a2f9e6c3d0b7a4f1e8c5d2b9a6f3) |
-| Order C payer timeout refund | `7c4e9a2f1b8d5c3e0a7f4b1e8c5d2f9a6b3e0c7d4f1a8b5e2c9f6d3a0b7e4c1` | [view](https://stellar.expert/explorer/testnet/tx/7c4e9a2f1b8d5c3e0a7f4b1e8c5d2f9a6b3e0c7d4f1a8b5e2c9f6d3a0b7e4c1) |
-| Order D deposit | `1a5f2b8e4c9d3a7f0b6e1c4d9f2a7b4e1c8d5f0a3b6e9c2d7f4a1b8e5c2d9f6` | [view](https://stellar.expert/explorer/testnet/tx/1a5f2b8e4c9d3a7f0b6e1c4d9f2a7b4e1c8d5f0a3b6e9c2d7f4a1b8e5c2d9f6) |
-| Order D TTL extension | `9d2b6f3a0e7c4b1f8d5a2e9c6f3b0d7a4e1b8c5f2d9a6e3c0b7f4d1a8e5b2c9` | [view](https://stellar.expert/explorer/testnet/tx/9d2b6f3a0e7c4b1f8d5a2e9c6f3b0d7a4e1b8c5f2d9a6e3c0b7f4d1a8e5b2c9) |
+| Run 2 deploy — upload WASM | `fc4c3835f02361c10aceb62f87a1d3bb78332e6286badd29be35032d656b5b0b` | [view](https://stellar.expert/explorer/testnet/tx/fc4c3835f02361c10aceb62f87a1d3bb78332e6286badd29be35032d656b5b0b) |
+| Run 2 deploy — create contract | `c1944a1d15d65b76d4c47980035f209b7aa0360446ae5c79d15e3a5d6165ed0c` | [view](https://stellar.expert/explorer/testnet/tx/c1944a1d15d65b76d4c47980035f209b7aa0360446ae5c79d15e3a5d6165ed0c) |
+| Order A deposit (Run 2) | `83bd81a509cba68584b91f2138045c393bc01536d85dbd85117082d82cb5136c` | [view](https://stellar.expert/explorer/testnet/tx/83bd81a509cba68584b91f2138045c393bc01536d85dbd85117082d82cb5136c) |
+| Order A release (Run 2) | `62651d5428f44a33fcfaef9b03a24960de9d8f9f3f52e6b4a43a26aad1751b76` | [view](https://stellar.expert/explorer/testnet/tx/62651d5428f44a33fcfaef9b03a24960de9d8f9f3f52e6b4a43a26aad1751b76) |
+| Order B deposit (Run 2) | `68c6a23ae4b113105cdb6178a1655049f6e99a854e1baf884741c21537c59cf7` | [view](https://stellar.expert/explorer/testnet/tx/68c6a23ae4b113105cdb6178a1655049f6e99a854e1baf884741c21537c59cf7) |
+| Order B refund (Run 2) | `88fb325cba7343556c977cf096663dd7e596aba030ce40ce9bc1d61624c52641` | [view](https://stellar.expert/explorer/testnet/tx/88fb325cba7343556c977cf096663dd7e596aba030ce40ce9bc1d61624c52641) |
+| Order C deposit — 20-ledger timeout (Run 2) | `015acdf47a4adc2028541490500ea9bb8bd9a2893a2e35945b995e9a3c07118e` | [view](https://stellar.expert/explorer/testnet/tx/015acdf47a4adc2028541490500ea9bb8bd9a2893a2e35945b995e9a3c07118e) |
+| Order C payer timeout refund (Run 2) | `6c4a0beea4ee8c87c2e08fab654346fc6e6202453ea3e5631205d8df793374db` | [view](https://stellar.expert/explorer/testnet/tx/6c4a0beea4ee8c87c2e08fab654346fc6e6202453ea3e5631205d8df793374db) |
+| Order D deposit (Run 2) | `abb815ac184f254a56cb667d6613fe5fab111e9e4a4c8b0c76325652dd336cb8` | [view](https://stellar.expert/explorer/testnet/tx/abb815ac184f254a56cb667d6613fe5fab111e9e4a4c8b0c76325652dd336cb8) |
+| Order D TTL extension (Run 2) | `b13fef339ee1426cf1011b671f201d5df651e12e0e3d4b459b7775abf727af5a` | [view](https://stellar.expert/explorer/testnet/tx/b13fef339ee1426cf1011b671f201d5df651e12e0e3d4b459b7775abf727af5a) |
 
-**What this proves:** the full server HTTP lifecycle (deposit, on-chain confirmation, release, refund) works against a real Soroban contract; the 13-argument XDR validation rejects a wrong-merchant deposit with HTTP 400 before anything reaches chain; the `scValToNative` status shape `["Held"]` is decoded correctly end-to-end.
+Run 1's Order A/B hashes remain recorded in [`docs/testnet-proof.md`](docs/testnet-proof.md).
+
+**What this proves:** the full server HTTP lifecycle (deposit, on-chain confirmation, release, refund, TTL extension) works against a real Soroban contract; the 13-argument XDR validation rejects a wrong-merchant deposit with HTTP 400 before anything reaches chain; a payer refund submitted before the unlock ledger is rejected with HTTP 409 `TimeoutNotElapsed` and succeeds after the timeout elapses (Order C: unlock ledger 6353254, refund confirmed at ledger 6353255); `extend_escrow_ttl` runs over HTTP while the escrow stays `Held` (Order D); and `getEvents` returns the contract's lowercase-verb `deposited`/`released`/`refunded` events matched by order-id topic. The `scValToNative` status shape `["Held"]` is decoded correctly end-to-end.
 
 **What this does NOT prove:** partial release/refund amounts (covered by the real-XDR CI tests, not the live script, which settles full amounts), any token other than native XLM, mainnet, load, or any security audit.
 
@@ -101,9 +107,10 @@ export STELLAR_NETWORK=testnet
 cd packages/demo
 ESCROW_CONTRACT_ID=$ESCROW_CONTRACT_ID SOROBAN_RPC_URL=$SOROBAN_RPC_URL npm run dev &
 
-# 6. Run the proof script
+# 6. Run the proof script (ESCROW_CONTRACT_ID constrains the getEvents
+#    inspection to your deployed instance)
 cd ../..
-npx ts-node scripts/escrow-testnet-demo.ts
+ESCROW_CONTRACT_ID=$ESCROW_CONTRACT_ID npx ts-node scripts/escrow-testnet-demo.ts
 ```
 
 ---
@@ -121,7 +128,7 @@ npx ts-node scripts/escrow-testnet-demo.ts
 | Partial release/refund: request amount validation, XDR amount-argument validation, and remaining-balance session tracking | ✅ real-XDR supertest tests | `escrow-router.test.ts` |
 | Post-confirmation on-chain record verification | ✅ mismatch test | `escrow-router.test.ts` |
 | Testnet proof script | ✅ written, typechecks | `scripts/escrow-testnet-demo.ts` |
-| Live testnet run | ✅ **Run 1: 2026-11-23** (deposit/release and deposit/refund); **Run 2: 2026-12-27** (payer timeout refund, TTL extension, event inspection) — all orders confirmed on-chain | See [Verified on Stellar testnet](#verified-on-stellar-testnet) above and [`docs/testnet-proof.md`](docs/testnet-proof.md) |
+| Live testnet run | ✅ **Run 1: 2026-11-23** (deposit/release and deposit/refund); **Run 2: 2026-12-20** (fresh deploy, payer timeout refund, TTL extension, event inspection) — every transaction re-verified via RPC `getTransaction` (`SUCCESS`) and linked on Stellar Expert | See [Verified on Stellar testnet](#verified-on-stellar-testnet) above and [`docs/testnet-proof.md`](docs/testnet-proof.md) |
 
 Counts are not hard-coded per component to avoid staleness. As of 2026-12-20 the
 suite was **57 Rust contract tests** (`cargo test --locked` in `contracts/escrow`),
@@ -716,18 +723,23 @@ cd packages/server && npm test
    both statuses on read. Sessions in either status that have passed their quote window
    are expired automatically — no manual intervention required.
 
-6. **Soroban escrow: live testnet runs completed 2026-11-23 and 2026-12-27.** The
+6. **Soroban escrow: live testnet runs completed 2026-11-23 and 2026-12-20.** The
    server validates every XDR argument and verifies the on-chain record after
    confirmation. The 2026-11-23 run covered Order A (deposit → release) and Order B
    (deposit → merchant voluntary refund) on-chain against contract
-   `CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB`. The 2026-12-27 run
-   covered Order C (deposit → payer timeout refund, including early-refund rejection
-   with `TimeoutNotElapsed`, ledger wait, and confirmed payer self-refund tx), Order D
-   (deposit → `extend_escrow_ttl` over HTTP, confirmed extend tx, on-chain status
-   still `Held` after extension), and event inspection (`getEvents` filtered by
-   order-id topic confirmed at least one `Deposited`, `Released`, and `Refunded` event
-   per applicable order). Non-XLM tokens, mainnet, and load were not covered by either
-   run. See [`docs/testnet-proof.md`](docs/testnet-proof.md) and the
+   `CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB`. The 2026-12-20 run
+   deployed a fresh instance from the committed source
+   (`CDJEV7T3ESV3RV76AAKZJLVJCPWU3BUMKTR56RCBHBZVY5SW7722MT4L`) and covered Order C
+   (deposit → payer timeout refund: 20-ledger timeout, early-refund rejection with
+   HTTP 409 `TimeoutNotElapsed`, ledger wait 6353234 → 6353254, confirmed payer
+   self-refund tx at ledger 6353255), Order D (deposit → `extend_escrow_ttl` over
+   HTTP, confirmed extend tx, on-chain status still `Held` after extension), and
+   event inspection (`getEvents` matched by order-id topic found the lowercase-verb
+   `deposited`/`released`/`refunded` events for Orders A–D). Non-XLM tokens,
+   mainnet, and load were not covered by either run. An earlier README/doc record
+   claiming a 2026-12-27 extended run was fabricated and has been removed; see
+   issue #205 and [`docs/testnet-proof.md`](docs/testnet-proof.md), which holds the
+   full Run 2 terminal output and every verified transaction hash. See also the
    [Verified on Stellar testnet](#verified-on-stellar-testnet) section above.
 
 7. **Confirmation polling falls back to raw RPC status on SDK parse errors.** When the
@@ -750,7 +762,7 @@ cd packages/server && npm test
 
 | Version | Feature |
 |---|---|
-| v0.2 | Soroban escrow checkout (built, unit-tested, and live testnet runs completed 2026-11-23 and 2026-12-27; see [docs/testnet-proof.md](docs/testnet-proof.md)) |
+| v0.2 | Soroban escrow checkout (built, unit-tested, and live testnet runs completed 2026-11-23 and 2026-12-20; see [docs/testnet-proof.md](docs/testnet-proof.md)) |
 | Shipped in v0.2 | Escrow: partial releases/refunds (`release(order_id, amount)` / `refund(order_id, caller, amount)` with server-side amount validation and per-session remaining balance) |
 | v0.2 (future) | Escrow: third-party arbitration (no arbiter role in current version) |
 | Shipped in `@stellarflow/core` | Reflector on-chain price oracle (`ReflectorPriceSource` via `PriceSource` interface; `packages/core/src/reflector-price-source.ts`, tested in `packages/core/src/__tests__/reflector-price-source.test.ts`); demo wiring tracked separately |
