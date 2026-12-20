@@ -14,16 +14,27 @@
  *     - CORS: no origin → no Access-Control-Allow-Origin
  *     - CORS: configured origin → correct ACAO header on preflight
  *     - CSP: Content-Security-Policy includes horizon and albedo
+ *
+ *   buildDemoApp (single-instance guarantee — issue #158):
+ *     - exactly one session store, one SessionManager, one PaymentProcessor
+ *     - POST /api/checkout creates a session, paymentProcessor.process marks it paid,
+ *       and GET /api/checkout/:id reports paid (InMemorySessionStore)
+ *     - same test with SESSION_STORE=sqlite (:memory: path)
+ *     - a registered webhook handler fires exactly once for payment.confirmed
  */
 
 import request from 'supertest';
 import { resolveDemoConfig } from '../config';
 import { buildDemoApp } from '../app';
+import { InMemorySessionStore } from '@stellarflow/server';
 import type { DemoConfig } from '../config';
+import type { PaymentEvent } from '@stellarflow/core';
+import type { PriceSource } from '@stellarflow/core';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const MERCHANT = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
+const PAYER    = 'GCEZWKCA5VLDNRLN3RPRJMRZOX3Z6G5CHCGZILZPG2EP7GAXNBTZKU6';
 
 /** Minimal valid env that passes resolveDemoConfig */
 const MINIMAL_ENV: NodeJS.ProcessEnv = {
@@ -35,6 +46,12 @@ function minimalConfig(overrides: Partial<DemoConfig> = {}): DemoConfig {
   const base = resolveDemoConfig(MINIMAL_ENV);
   return { ...base, ...overrides };
 }
+
+/** A mock PriceSource that always returns $0.10/XLM so amounts are predictable */
+const mockPriceSource: PriceSource = {
+  name: 'mock',
+  getUsdPrice: async (_asset: string) => 0.1,
+};
 
 // ─── resolveDemoConfig unit tests ─────────────────────────────────────────────
 
@@ -149,4 +166,118 @@ describe('buildDemoApp', () => {
     expect(csp).toContain('horizon-testnet.stellar.org');
     expect(csp).toContain('albedo.link');
   });
+});
+
+// ─── Single-instance guarantee (issue #158) ───────────────────────────────────
+
+describe('buildDemoApp single-instance session wiring', () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    for (const cleanup of cleanups.splice(0)) {
+      cleanup();
+    }
+  });
+
+  /**
+   * Core helper: build the app, create a session via POST /api/checkout,
+   * feed a matching PaymentEvent to the returned paymentProcessor, and assert
+   * that GET /api/checkout/:id reports "paid" — proving the Horizon listener's
+   * paymentProcessor writes into the same store that the HTTP routes read from.
+   */
+  async function runSingleInstanceTest(overrides: Partial<DemoConfig> = {}, deps = {}) {
+    const { app, cleanup, paymentProcessor, sessionManager } = buildDemoApp(
+      { ...minimalConfig(), ...overrides },
+      { priceSource: mockPriceSource, ...deps },
+    );
+    cleanups.push(cleanup);
+
+    // 1. Create a session
+    const createRes = await request(app)
+      .post('/api/checkout')
+      .send({ fiatAmount: 1.00, assetCode: 'XLM', label: 'Test order' });
+    expect(createRes.status).toBe(201);
+    const { orderId, sessionToken } = createRes.body as { orderId: string; sessionToken: string };
+    expect(typeof orderId).toBe('string');
+    const cryptoAmount = (createRes.body.quote as { cryptoAmount: string }).cryptoAmount;
+
+    // 2. Build a matching PaymentEvent (memo id = orderId as bigint)
+    const event: PaymentEvent = {
+      txHash: 'aabbcc'.padEnd(64, '0'),
+      from: PAYER,
+      to: MERCHANT,
+      amount: cryptoAmount,
+      asset: { code: 'XLM' },
+      memo: { type: 'id', value: BigInt(orderId) },
+      createdAt: Math.floor(Date.now() / 1000),
+    };
+
+    // 3. Process through the returned paymentProcessor (same instance as the router uses)
+    await paymentProcessor.process(event);
+
+    // 4. GET /api/checkout/:id must report paid
+    const statusRes = await request(app)
+      .get(`/api/checkout/${orderId}`)
+      .set('X-StellarFlow-Session-Token', sessionToken);
+    expect(statusRes.status).toBe(200);
+    expect(statusRes.body.status).toBe('paid');
+
+    return { sessionManager };
+  }
+
+  test(
+    'POST /api/checkout creates a session; paymentProcessor.process marks it paid; GET reports paid (InMemorySessionStore)',
+    async () => {
+      const store = new InMemorySessionStore();
+      await runSingleInstanceTest({}, { sessionStore: store });
+    },
+  );
+
+  test(
+    'same test passes with SESSION_STORE=sqlite and :memory: path',
+    async () => {
+      await runSingleInstanceTest({ sessionStore: 'sqlite', sqliteDbPath: ':memory:' });
+    },
+  );
+
+  test(
+    'a registered webhook handler fires exactly once with payment.confirmed',
+    async () => {
+      const store = new InMemorySessionStore();
+      const { app, cleanup, paymentProcessor, sessionManager } = buildDemoApp(
+        { ...minimalConfig() },
+        { priceSource: mockPriceSource, sessionStore: store },
+      );
+      cleanups.push(cleanup);
+
+      const webhookCalls: string[] = [];
+      sessionManager.onWebhook((event) => {
+        webhookCalls.push(event.type);
+      });
+
+      // Create session
+      const createRes = await request(app)
+        .post('/api/checkout')
+        .send({ fiatAmount: 1.00, assetCode: 'XLM', label: 'Test order' });
+      expect(createRes.status).toBe(201);
+      const { orderId } = createRes.body as { orderId: string };
+      const cryptoAmount = (createRes.body.quote as { cryptoAmount: string }).cryptoAmount;
+
+      const event: PaymentEvent = {
+        txHash: 'ddee'.padEnd(64, '0'),
+        from: PAYER,
+        to: MERCHANT,
+        amount: cryptoAmount,
+        asset: { code: 'XLM' },
+        memo: { type: 'id', value: BigInt(orderId) },
+        createdAt: Math.floor(Date.now() / 1000),
+      };
+
+      await paymentProcessor.process(event);
+
+      // Exactly one payment.confirmed from the registered handler
+      const confirmed = webhookCalls.filter((t) => t === 'payment.confirmed');
+      expect(confirmed).toHaveLength(1);
+    },
+  );
 });
