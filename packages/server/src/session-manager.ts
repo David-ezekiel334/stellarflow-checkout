@@ -38,6 +38,21 @@ export interface SessionStore {
   create(session: CheckoutSession): Promise<void>;
   get(orderId: bigint): Promise<CheckoutSession | null>;
   updateStatus(orderId: bigint, status: PaymentStatus): Promise<void>;
+  /**
+   * Conditionally update status only when the current value is in
+   * `expectedFrom`. Returns true if the update was applied, false if the
+   * current status was not in `expectedFrom` (no change made).
+   *
+   * Implementations must check and write atomically:
+   *   - InMemorySessionStore: single-threaded JS event loop makes this trivial.
+   *   - SqliteSessionStore: uses `UPDATE … WHERE status IN (…)` and checks
+   *     `changes` so the guard survives concurrent process restarts.
+   */
+  transitionStatus(
+    orderId: bigint,
+    expectedFrom: PaymentStatus[],
+    to: PaymentStatus,
+  ): Promise<boolean>;
   list(): Promise<CheckoutSession[]>;
 }
 
@@ -62,6 +77,18 @@ export class InMemorySessionStore implements SessionStore {
     if (session) {
       this.sessions.set(orderId, { ...session, status });
     }
+  }
+
+  async transitionStatus(
+    orderId: bigint,
+    expectedFrom: PaymentStatus[],
+    to: PaymentStatus,
+  ): Promise<boolean> {
+    const session = this.sessions.get(orderId);
+    if (!session) return false;
+    if (!expectedFrom.includes(session.status)) return false;
+    this.sessions.set(orderId, { ...session, status: to });
+    return true;
   }
 
   async list(): Promise<CheckoutSession[]> {
@@ -149,6 +176,24 @@ export class SessionManager {
    */
   async updateStatus(orderId: bigint, status: PaymentStatus): Promise<void> {
     await this.store.updateStatus(orderId, status);
+  }
+
+  /**
+   * Conditionally update a session's status only when its current value is in
+   * `expectedFrom`. Returns true if the transition was applied, false if the
+   * current status was not in `expectedFrom` (no change made).
+   *
+   * Use this instead of updateStatus at any call site where a concurrent
+   * status change (e.g. the Horizon listener marking a session paid while a
+   * submit rollback or expiry sweep is in flight) would produce incorrect
+   * behaviour. The check and write are atomic within each store implementation.
+   */
+  async transitionStatus(
+    orderId: bigint,
+    expectedFrom: PaymentStatus[],
+    to: PaymentStatus,
+  ): Promise<boolean> {
+    return this.store.transitionStatus(orderId, expectedFrom, to);
   }
 
   /**

@@ -445,3 +445,95 @@ describe('SessionManager.updateStatus', () => {
     expect(updated!.status).toBe('expired');
   });
 });
+
+// ─── InMemorySessionStore.transitionStatus ────────────────────────────────────
+
+describe('InMemorySessionStore.transitionStatus', () => {
+  it('applies the transition and returns true when current status is in expectedFrom', async () => {
+    const store = new InMemorySessionStore();
+    await store.create({
+      orderId: 1n, label: 'T', asset: { code: 'XLM' }, amount: '1',
+      destination: MERCHANT, expiresAt: NOW + 300_000, status: 'pending', network: 'testnet',
+    });
+    const result = await store.transitionStatus(1n, ['pending'], 'submitting');
+    expect(result).toBe(true);
+    expect((await store.get(1n))!.status).toBe('submitting');
+  });
+
+  it('returns false and makes no change when current status is not in expectedFrom', async () => {
+    const store = new InMemorySessionStore();
+    await store.create({
+      orderId: 1n, label: 'T', asset: { code: 'XLM' }, amount: '1',
+      destination: MERCHANT, expiresAt: NOW + 300_000, status: 'paid', network: 'testnet',
+    });
+    const result = await store.transitionStatus(1n, ['pending', 'submitting'], 'expired');
+    expect(result).toBe(false);
+    expect((await store.get(1n))!.status).toBe('paid');
+  });
+
+  it('accepts multiple expectedFrom values', async () => {
+    const store = new InMemorySessionStore();
+    await store.create({
+      orderId: 1n, label: 'T', asset: { code: 'XLM' }, amount: '1',
+      destination: MERCHANT, expiresAt: NOW + 300_000, status: 'submitting', network: 'testnet',
+    });
+    const result = await store.transitionStatus(1n, ['pending', 'submitting'], 'expired');
+    expect(result).toBe(true);
+    expect((await store.get(1n))!.status).toBe('expired');
+  });
+
+  it('returns false for an unknown orderId', async () => {
+    const store = new InMemorySessionStore();
+    expect(await store.transitionStatus(999n, ['pending'], 'expired')).toBe(false);
+  });
+});
+
+// ─── SessionManager.transitionStatus ─────────────────────────────────────────
+
+describe('SessionManager.transitionStatus', () => {
+  it('delegates to the store and returns true on success', async () => {
+    const { manager } = makeManager();
+    const s = await createSession(manager);
+    const result = await manager.transitionStatus(s.orderId, ['pending'], 'submitting');
+    expect(result).toBe(true);
+    expect((await manager.getSession(s.orderId))!.status).toBe('submitting');
+  });
+
+  it('returns false and does not change status when guard fails', async () => {
+    const { manager } = makeManager();
+    const s = await createSession(manager);
+    await manager.markPaid(s.orderId, 'txh');
+    // Try to roll back a paid session to pending — must be rejected
+    const result = await manager.transitionStatus(s.orderId, ['submitting'], 'pending');
+    expect(result).toBe(false);
+    expect((await manager.getSession(s.orderId))!.status).toBe('paid');
+  });
+
+  it('submit rollback does not overwrite a paid session', async () => {
+    // Simulates: submit times out after the tx lands. The Horizon listener
+    // has already called markPaid; the rollback must not reopen the session.
+    const { manager } = makeManager();
+    const s = await createSession(manager);
+    await manager.updateStatus(s.orderId, 'submitting');
+    // Horizon listener wins the race
+    await manager.markPaid(s.orderId, 'txh');
+    // Rollback from the submit error — must not change 'paid' back to 'pending'
+    const rolled = await manager.transitionStatus(s.orderId, ['submitting'], 'pending');
+    expect(rolled).toBe(false);
+    expect((await manager.getSession(s.orderId))!.status).toBe('paid');
+  });
+
+  it('sweep does not overwrite a session paid after the snapshot', async () => {
+    // Simulates: sweep snapshots 'pending', then the Horizon listener marks
+    // it 'paid' before the sweep's updateStatus fires. transitionStatus must
+    // leave the status as 'paid'.
+    const { manager } = makeManager();
+    const s = await createSession(manager);
+    // Horizon listener marks it paid between snapshot and sweep write
+    await manager.markPaid(s.orderId, 'txh');
+    // Sweep tries to expire it — must fail
+    const swept = await manager.transitionStatus(s.orderId, ['pending', 'submitting'], 'expired');
+    expect(swept).toBe(false);
+    expect((await manager.getSession(s.orderId))!.status).toBe('paid');
+  });
+});
