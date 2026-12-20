@@ -30,6 +30,18 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Production-dependency audit gate: fails the job when any HIGH or
+      # CRITICAL npm advisory affects a production dependency outside the
+      # documented allowlist in scripts/audit_prod_deps.mjs (currently only
+      # the zod advisory reached through @creit.tech/stellar-wallets-kit).
+      # The wrapper parses `npm audit --json`, so a failing audit is a
+      # non-zero exit here — verified locally by running the script against
+      # the pre-override dependency tree, where it reported the
+      # body-parser/proxy-addr/qs/ws/axios/follow-redirects advisories and
+      # exited 1.
+      - name: Production dependency audit (npm)
+        run: node scripts/audit_prod_deps.mjs
+
       - name: Lint
         run: npm run lint
 

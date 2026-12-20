@@ -5,6 +5,11 @@ module.exports = {
   testEnvironment: 'node',
   rootDir: '../..',
   testMatch: ['<rootDir>/packages/demo/src/**/*.test.ts'],
+  collectCoverageFrom: [
+    'packages/demo/src/**/*.ts',
+    '!packages/demo/src/**/*.d.ts',
+    '!packages/demo/src/**/__tests__/**',
+  ],
   transformIgnorePatterns: [
     '/node_modules/(?!(uint8array-extras|@exodus/bytes|@noble/ed25519|@noble/hashes|eventsource)/)',
   ],
@@ -32,5 +37,17 @@ module.exports = {
       },
     }],
     '^.+\\.m?js$': 'babel-jest',
+  },
+  // Floor: a few points below measured (65/66/40/65 as of 2026-12-20).
+  // The demo package wires real server/core classes into Express; the
+  // untested remainder is startup logging in server.ts and the Horizon
+  // listener bootstrap, which Jest does not exercise.
+  coverageThreshold: {
+    global: {
+      statements: 61,
+      branches: 61,
+      functions: 35,
+      lines: 61,
+    },
   },
 };

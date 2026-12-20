@@ -12,6 +12,30 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-20 — ci/179-audits-coverage-thresholds
+
+**Changes:**
+- `.github/workflows/ci.yml`: new "Production dependency audit (npm)" step right after `npm ci`, running `node scripts/audit_prod_deps.mjs`.
+- `.github/workflows/contracts.yml`: new "Install cargo-audit" (taiki-e/install-action@v2) and "Dependency audit (cargo)" steps running `cargo audit --file contracts/escrow/Cargo.lock --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620` before the WASM build.
+- `scripts/audit_prod_deps.mjs` (new): runs `npm audit --omit=dev --audit-level=high --json`, parses the advisories, and exits non-zero when any HIGH/CRITICAL advisory affects a production dependency outside a documented allowlist (currently only GHSA-mrhx-c7xc-m3w5 for zod, reached through `@creit.tech/stellar-wallets-kit`, which pins zod 3.x APIs inside the shipped widget bundle). Allowlisted entries are printed in the job log rather than silently dropped.
+- `package.json`: root npm `overrides` pinning patched transitive production versions — `axios ^1.22.0`, `body-parser ~1.20.9`, `follow-redirects ^1.16.3`, `proxy-addr ^2.0.8`, `qs ^6.17.2`, `ws ^8.23.4` — plus new scripts `audit:prod` and `audit:contracts`. `package-lock.json` re-resolved accordingly (and now carries the previously missing `supertest` / `@types/supertest` entries for `@stellarflow/demo`, whose `package.json` already declared them with `*`; they are pinned to `^6.3.4` / `^6.0.3`).
+- `packages/demo/package.json`: supertest devDependencies pinned away from `*`.
+- `contracts/escrow/Cargo.lock`: targeted updates — `serde_json` 1.0.151 → 1.0.157 (clears RUSTSEC-2026-0649/0650/0659) and removal of the duplicate `curve25519-dalek` 5.0.0 copy together with its now-unused `digest`/`fiat-crypto`/`hybrid-array` leaves.
+- `packages/react/jest.config.js` and `packages/demo/jest.config.js`: added `collectCoverageFrom` and `coverageThreshold.global` floors (see the measured numbers below), matching the pattern already used by core/server/widget.
+- `packages/core/src/horizon-listener.ts`: restored the documented one-time `console.warn` for unrecognised Horizon operation types. The `warnedTypes` set existed but no warning was ever emitted, so three VERIFIED claims-audit rows and their tests failed on a clean checkout of `main` (reproduced before this change: the two suites failed with 4 failing tests).
+- `packages/server/src/__tests__/payment-pipeline.test.ts`: updated the stale "does not re-process a session already in paid state" expectation to the behaviour introduced with issue #159 — an additional payment for an already-paid session keeps the status `paid`, emits no second `payment.confirmed`, and surfaces exactly one `payment.review_required` webhook. The sibling tests in `payment-processor.test.ts` already asserted this; the pipeline test contradicted them.
+- `docs/claims-audit.md` (continued): the existing contract-CI claims row now includes the cargo audit gate.
+- `CONTRIBUTING.md`: new "Dependency audits (CI gates)" and "Coverage floors" sections under Testing, plus two PR-checklist items for the npm audit gate and coverage floors.
+- `README.md`: documented both audit gates in the CI/dev sections.
+
+**Why:** Issue #179 — Dependabot existed (merged earlier as issue #136) but CI ran no npm or cargo audit, and the react and demo Jest projects had no coverage floors even though CONTRIBUTING.md asks contributors not to lower coverage.
+
+**Tests:** Coverage measured per project on 2026-12-20 with `npx jest --config packages/<pkg>/jest.config.js --coverage`: react statements 97.05% / branches 80% / functions 100% / lines 100% → floors 94/76/96/96; demo statements 64.86% / branches 65.81% / functions 40% / lines 65.30% → floors 61/61/35/61. The two suites that failed on a clean `main` tree (4 failing tests: three horizon-listener unknown-type-warning tests, one payment-pipeline paid-session expectation) were re-run after the fixes and pass 46/46; `npm run test:coverage` runs the full five-project suite with every floor active and passes. `npm run audit:prod` exits 0 (audit totals 12 low / 10 moderate / 0 critical, high findings reduced from 15 to the single allowlisted zod advisory); the same script was run before the overrides and exited 1 listing the body-parser, proxy-addr, qs, ws, axios and follow-redirects HIGH/CRITICAL advisories, which is how a failing audit fails the CI job; `npm run audit:contracts` exits 0 with the two documented ignores; `cargo test --locked` in `contracts/escrow` passes after the lockfile updates; `npm run lint`, `npm run typecheck`, `npm run build`, `npm run verify:sri`, `bash scripts/check_pack_contents.sh` and `bash scripts/check_claims.sh` all pass.
+
+**Limits:** The npm gate covers production dependencies only (`--omit=dev`); dev-only advisories are visible in Dependabot proposals but do not fail CI. The zod HIGH advisory and the two RustSec ignores remain live findings until `@creit.tech/stellar-wallets-kit` and the Soroban host pins move; both are printed in the job logs. Demo coverage floors are intentionally low because its untested code is startup logging and the Horizon listener bootstrap, which Jest does not exercise.
+
+closes #179
+
 ### 2026-12-27 — ci/dependabot-config-136
 
 **Changes:**
