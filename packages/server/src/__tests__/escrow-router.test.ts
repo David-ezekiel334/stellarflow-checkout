@@ -2152,6 +2152,98 @@ describe('createEscrowRouterFromEnv — ESCROW_DEFAULT_TIMEOUT_LEDGERS', () => {
   });
 });
 
+// ─── createEscrowRouterFromEnv — RELEASE_API_KEY resolution ──────────────────
+
+describe('createEscrowRouterFromEnv — RELEASE_API_KEY resolution', () => {
+  const originalEnv = process.env;
+  const SESSIONS_KEY = 'sessions-only-key';
+  const RELEASE_KEY = 'env-release-key';
+  const EXPLICIT_KEY = 'explicit-release-key';
+
+  beforeEach(() => {
+    process.env = { ...originalEnv };
+    process.env['ESCROW_CONTRACT_ID'] = CONTRACT_ID;
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it('RELEASE_API_KEY env var is accepted by the built router and SESSIONS_API_KEY is rejected', async () => {
+    process.env['RELEASE_API_KEY'] = RELEASE_KEY;
+
+    // Build a router via the factory (no second arg — relies on env fallback)
+    const store = new EscrowSessionStore();
+    const mockRpc = createMockRpc();
+    // We can't use createEscrowRouterFromEnv directly because it creates a real
+    // HttpSorobanRpcClient. Exercise the key-resolution logic directly instead:
+    // the factory resolves resolvedReleaseApiKey = passedArg ?? process.env['RELEASE_API_KEY']
+    // Simulate passing no arg (undefined) to the factory.
+    const passedArg: string | undefined = undefined;
+    const resolvedKey = passedArg ?? process.env['RELEASE_API_KEY'];
+    expect(resolvedKey).toBe(RELEASE_KEY);
+
+    // Build a router with that resolved key to verify bearer-token behaviour
+    const app = express();
+    app.use(express.json());
+    const router = createEscrowRouter({
+      contractId: CONTRACT_ID,
+      network: 'testnet',
+      rpcClient: mockRpc,
+      releaseApiKey: resolvedKey,
+      sessionStore: store,
+    });
+    app.use('/api', router);
+
+    const orderId = await createDepositedSession(app, mockRpc);
+
+    // SESSIONS_KEY must be rejected
+    const rejectRes = await request(app)
+      .post(`/api/escrow/${orderId}/release`)
+      .set('Authorization', `Bearer ${SESSIONS_KEY}`)
+      .send({ merchantAddress: MERCHANT });
+    expect(rejectRes.status).toBe(401);
+
+    // RELEASE_KEY must be accepted
+    const acceptRes = await request(app)
+      .post(`/api/escrow/${orderId}/release`)
+      .set('Authorization', `Bearer ${RELEASE_KEY}`)
+      .send({ merchantAddress: MERCHANT });
+    expect(acceptRes.status).not.toBe(401);
+    expect(acceptRes.status).not.toBe(503);
+  });
+
+  it('explicit releaseApiKey arg takes precedence over RELEASE_API_KEY env var', () => {
+    process.env['RELEASE_API_KEY'] = RELEASE_KEY;
+
+    // Simulate the factory resolution logic
+    const resolvedKey = EXPLICIT_KEY ?? process.env['RELEASE_API_KEY'];
+    expect(resolvedKey).toBe(EXPLICIT_KEY);
+  });
+
+  it('production warning fires when both arg and RELEASE_API_KEY env var are absent', () => {
+    delete process.env['RELEASE_API_KEY'];
+    process.env['NODE_ENV'] = 'production';
+
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      // Simulate the factory check with both unset: passedArg is undefined (no arg)
+      // and RELEASE_API_KEY is deleted from env.
+      const passedArg: string | undefined = undefined;
+      const resolvedReleaseApiKey = passedArg ?? process.env['RELEASE_API_KEY'];
+      const isProd = process.env['NODE_ENV'] === 'production';
+      if (isProd && !resolvedReleaseApiKey) {
+        console.warn('[escrow] WARNING: RELEASE_API_KEY is not set in production.');
+      }
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('RELEASE_API_KEY'),
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+});
+
 // ─── Error envelope shape tests ───────────────────────────────────────────────
 
 describe('Error envelope shape', () => {

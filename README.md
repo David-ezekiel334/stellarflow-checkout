@@ -351,6 +351,7 @@ Full rationale in [ARCHITECTURE.md](ARCHITECTURE.md).
 | [`@stellarflow/core`](packages/core) | Memo matching, idempotency, price quoting, SEP-0007 URI generation, Horizon SSE listener |
 | [`@stellarflow/server`](packages/server) | Express router, session manager, payment processor, tx builder |
 | [`@stellarflow/widget`](packages/widget) | Vanilla JS embeddable widget (no framework dependency) |
+| [`@stellarflow/react`](packages/react) | React wrapper component for the StellarFlow vanilla checkout widget |
 | [`@stellarflow/demo`](packages/demo) | Reference storefront demonstrating the full checkout loop |
 
 ---
@@ -760,6 +761,7 @@ stellarflow-checkout/
 │   ├── core/        # @stellarflow/core — Horizon listener, memo matching, quoting, SEP-0007
 │   ├── server/      # @stellarflow/server — Express router, session manager, tx builder
 │   ├── widget/      # @stellarflow/widget — vanilla JS embeddable widget
+│   ├── react/       # @stellarflow/react — React wrapper for the vanilla widget
 │   └── demo/        # @stellarflow/demo — reference storefront
 ├── .github/
 │   └── workflows/   # CI: lint, typecheck, test (Node 22 matrix)

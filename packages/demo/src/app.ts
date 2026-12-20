@@ -208,7 +208,7 @@ export function buildDemoApp(config: DemoConfig, deps: DemoAppDeps = {}): DemoAp
   app.use('/api', checkoutRouter);
 
   // Soroban escrow router
-  const escrowRouter = createEscrowRouterFromEnv(config.network, config.sessionsApiKey);
+  const escrowRouter = createEscrowRouterFromEnv(config.network);
   app.use('/api', escrowRouter);
 
   // ─── SEP-0007 well-known stellar.toml ───────────────────────────────────────
