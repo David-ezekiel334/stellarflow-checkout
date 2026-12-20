@@ -328,6 +328,9 @@ Create an escrow session and receive an unsigned deposit transaction XDR.
 | `amount` | `string` | ✅ | Positive integer string in token smallest units (e.g. `"10000000"` for 1 XLM) |
 | `timeoutLedgers` | `number` | ❌ | Ledgers until payer self-refund is allowed (`1`–`6307200`); omit to use the server default |
 
+
+Server-side allow-lists (optional): when `ESCROW_ALLOWED_MERCHANTS` / `ESCROW_ALLOWED_TOKENS` are configured (or the equivalent `createEscrowRouter` options are set), only listed values are accepted; others are rejected with `403` (`MERCHANT_NOT_ALLOWED` / `TOKEN_NOT_ALLOWED`) before a session is created and before any XDR is built. When unset, any valid merchant/token is accepted (backward compatible).
+
 **Response `201 Created`:**
 
 | Field | Type | Description |
