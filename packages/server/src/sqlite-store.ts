@@ -94,6 +94,10 @@ export class SqliteSessionStore implements SessionStore {
         session_token TEXT
       )
     `);
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_sessions_status_expires
+        ON sessions(status, expires_at)
+    `);
     this.migrateSessionTokenColumn();
     // Seed the in-process counter from the highest stored order_id so that a
     // process restart never re-issues an ID already in the database.
@@ -168,6 +172,30 @@ export class SqliteSessionStore implements SessionStore {
 
   async list(): Promise<CheckoutSession[]> {
     const rows = this.db.prepare('SELECT * FROM sessions').all() as Record<string, unknown>[];
+    return rows.map(rowToSession);
+  }
+
+  async listByStatus(
+    statuses: PaymentStatus[],
+    opts: { expiredBefore?: number; limit?: number; cursor?: bigint } = {},
+  ): Promise<CheckoutSession[]> {
+    if (statuses.length === 0) return [];
+    const { expiredBefore, limit = 100, cursor } = opts;
+    const placeholders = statuses.map(() => '?').join(', ');
+    const params: unknown[] = [...statuses];
+    let sql = `SELECT * FROM sessions WHERE status IN (${placeholders})`;
+    if (expiredBefore !== undefined) {
+      sql += ' AND expires_at < ?';
+      params.push(expiredBefore);
+    }
+    if (cursor !== undefined) {
+      sql += ' AND CAST(order_id AS INTEGER) > ?';
+      params.push(cursor.toString());
+    }
+    sql += ' ORDER BY CAST(order_id AS INTEGER) ASC';
+    sql += ' LIMIT ?';
+    params.push(limit);
+    const rows = this.db.prepare(sql).all(...params) as Record<string, unknown>[];
     return rows.map(rowToSession);
   }
 

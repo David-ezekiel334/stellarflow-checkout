@@ -845,6 +845,73 @@ describe('GET /api/sessions', () => {
   });
 });
 
+// ─── GET /api/sessions — pagination ───────────────────────────────────────────
+
+describe('GET /api/sessions — pagination', () => {
+  it('returns nextCursor:null when all sessions fit on one page', async () => {
+    const { app } = buildApp();
+    await request(app).post('/api/checkout').send({ fiatAmount: 10, assetCode: 'XLM' });
+    await request(app).post('/api/checkout').send({ fiatAmount: 5, assetCode: 'XLM' });
+
+    const res = await request(app).get('/api/sessions').expect(200);
+    expect(res.body.sessions).toHaveLength(2);
+    expect(res.body.nextCursor).toBeNull();
+  });
+
+  it('paginates using limit and returns nextCursor', async () => {
+    const { app } = buildApp();
+    // Create 3 sessions
+    await request(app).post('/api/checkout').send({ fiatAmount: 10, assetCode: 'XLM' });
+    await request(app).post('/api/checkout').send({ fiatAmount: 5, assetCode: 'XLM' });
+    await request(app).post('/api/checkout').send({ fiatAmount: 20, assetCode: 'XLM' });
+
+    // First page: limit=2
+    const page1 = await request(app).get('/api/sessions?limit=2').expect(200);
+    expect(page1.body.sessions).toHaveLength(2);
+    expect(page1.body.nextCursor).not.toBeNull();
+
+    // Second page using the cursor from page 1
+    const page2 = await request(app)
+      .get(`/api/sessions?limit=2&cursor=${page1.body.nextCursor}`)
+      .expect(200);
+    expect(page2.body.sessions).toHaveLength(1);
+    expect(page2.body.nextCursor).toBeNull();
+  });
+
+  it('filters by status', async () => {
+    const { app, store, manager } = buildApp();
+
+    // Create two sessions
+    await request(app).post('/api/checkout').send({ fiatAmount: 10, assetCode: 'XLM' });
+    await request(app).post('/api/checkout').send({ fiatAmount: 5, assetCode: 'XLM' });
+
+    // Mark first session paid via store directly
+    await store.updateStatus(1n, 'paid');
+
+    const res = await request(app).get('/api/sessions?status=pending').expect(200);
+    expect(res.body.sessions).toHaveLength(1);
+    expect(res.body.sessions[0].status).toBe('pending');
+  });
+
+  it('returns 400 for an invalid status value', async () => {
+    const { app } = buildApp();
+    const res = await request(app).get('/api/sessions?status=bogus').expect(400);
+    expect(res.body.error).toContain('Invalid status');
+  });
+
+  it('returns 400 when limit exceeds 500', async () => {
+    const { app } = buildApp();
+    const res = await request(app).get('/api/sessions?limit=501').expect(400);
+    expect(res.body.error).toContain('limit');
+  });
+
+  it('returns 400 for a non-integer cursor', async () => {
+    const { app } = buildApp();
+    const res = await request(app).get('/api/sessions?cursor=notanumber').expect(400);
+    expect(res.body.error).toContain('cursor');
+  });
+});
+
 // ─── GET /api/network ─────────────────────────────────────────────────────────
 
 describe('GET /api/network', () => {
