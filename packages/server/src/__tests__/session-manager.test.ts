@@ -537,3 +537,103 @@ describe('SessionManager.transitionStatus', () => {
     expect((await manager.getSession(s.orderId))!.status).toBe('paid');
   });
 });
+
+// ─── SessionManager.markExpired ───────────────────────────────────────────────
+
+describe('SessionManager.markExpired', () => {
+  it('transitions a pending session to expired and fires quote.expired', async () => {
+    const { manager, webhooks } = makeManager();
+    const s = await createSession(manager);
+    const result = await manager.markExpired(s.orderId);
+    expect(result).toBe(true);
+    expect((await manager.getSession(s.orderId))!.status).toBe('expired');
+    expect(webhooks).toHaveLength(1);
+    expect(webhooks[0].type).toBe('quote.expired');
+    expect((webhooks[0] as { type: 'quote.expired'; session: typeof s }).session.orderId).toBe(s.orderId);
+  });
+
+  it('transitions a submitting session to expired and fires quote.expired', async () => {
+    const { manager, webhooks } = makeManager();
+    const s = await createSession(manager);
+    await manager.updateStatus(s.orderId, 'submitting');
+    const result = await manager.markExpired(s.orderId);
+    expect(result).toBe(true);
+    expect((await manager.getSession(s.orderId))!.status).toBe('expired');
+    expect(webhooks).toHaveLength(1);
+    expect(webhooks[0].type).toBe('quote.expired');
+  });
+
+  it('returns false and fires no webhook for a paid session', async () => {
+    const { manager, webhooks } = makeManager();
+    const s = await createSession(manager);
+    await manager.markPaid(s.orderId, 'txhash');
+    webhooks.length = 0; // clear the payment.confirmed event
+    const result = await manager.markExpired(s.orderId);
+    expect(result).toBe(false);
+    expect((await manager.getSession(s.orderId))!.status).toBe('paid');
+    expect(webhooks).toHaveLength(0);
+  });
+
+  it('fires quote.expired exactly once when sweep and GET race on the same session', async () => {
+    // Both the GET path and the sweep call markExpired concurrently.
+    // Only one of them wins the transitionStatus atomic guard.
+    const { manager, webhooks } = makeManager();
+    const s = await createSession(manager);
+
+    // Simulate two concurrent calls
+    const [r1, r2] = await Promise.all([
+      manager.markExpired(s.orderId),
+      manager.markExpired(s.orderId),
+    ]);
+
+    // Exactly one must succeed
+    const successes = [r1, r2].filter(Boolean);
+    expect(successes).toHaveLength(1);
+
+    // Status is expired
+    expect((await manager.getSession(s.orderId))!.status).toBe('expired');
+
+    // quote.expired fires exactly once
+    const expiredEvents = webhooks.filter((e) => e.type === 'quote.expired');
+    expect(expiredEvents).toHaveLength(1);
+  });
+
+  it('round-trip: createHttpWebhookHandler delivers quote.expired with a valid signature', async () => {
+    // Verifies that a real HttpWebhookHandler wired to markExpired gets a
+    // correctly signed payload (acceptance criterion from issue #164).
+    const { createHttpWebhookHandler, computeSignature } = await import('../http-webhook-handler');
+
+    const SECRET = 'test-secret-round-trip';
+    const receivedBodies: { body: string; sig: string }[] = [];
+
+    const fakeFetch = jest.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+      receivedBodies.push({
+        body: init.body as string,
+        sig: (init.headers as Record<string, string>)['X-StellarFlow-Signature'],
+      });
+      return { ok: true, status: 200, statusText: 'OK' } as unknown as Response;
+    });
+
+    const manager2 = new SessionManager(new InMemorySessionStore());
+    manager2.onWebhook(
+      createHttpWebhookHandler({ url: 'https://example.com/wh', secret: SECRET, fetchImpl: fakeFetch }),
+    );
+
+    const s = await manager2.createSession({
+      asset: { code: 'XLM' },
+      amount: '10.0',
+      destination: MERCHANT,
+      expiresAt: Date.now() - 1,
+      network: 'testnet',
+    });
+
+    await manager2.markExpired(s.orderId);
+
+    expect(receivedBodies).toHaveLength(1);
+    const { body, sig } = receivedBodies[0];
+    const expectedSig = `sha256=${computeSignature(SECRET, body)}`;
+    expect(sig).toBe(expectedSig);
+    const parsed = JSON.parse(body) as { type: string };
+    expect(parsed.type).toBe('quote.expired');
+  });
+});

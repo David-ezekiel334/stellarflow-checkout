@@ -521,6 +521,11 @@ manager.onWebhook((event) => {
       // is NOT changed — the merchant must decide manually.
       flagForReview(event.session.orderId, event.reason);
       break;
+    case 'quote.expired':
+      // The session's quote window closed without payment.
+      // Release any reserved stock held for this order.
+      releaseReservedStock(event.session.orderId);
+      break;
   }
 });
 ```

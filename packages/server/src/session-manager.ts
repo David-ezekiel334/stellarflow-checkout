@@ -197,6 +197,33 @@ export class SessionManager {
   }
 
   /**
+   * Mark a session as expired and fire the quote.expired webhook exactly once.
+   *
+   * Uses transitionStatus(['pending','submitting'], 'expired') so the webhook
+   * fires only when the transition actually happens. If the session is already
+   * in a terminal state (e.g. 'paid') the transition returns false and the
+   * webhook is never sent. This guard makes the method safe to call concurrently
+   * from both the GET endpoint and the background sweep: whichever wins the
+   * atomic transition fires the webhook; the other call returns silently.
+   *
+   * @returns true when the transition was applied and the event was fired,
+   *          false when the session was already in a terminal state.
+   */
+  async markExpired(orderId: bigint): Promise<boolean> {
+    const transitioned = await this.store.transitionStatus(
+      orderId,
+      ['pending', 'submitting'],
+      'expired',
+    );
+    if (!transitioned) return false;
+    const session = await this.store.get(orderId);
+    if (session) {
+      await this.fireWebhook({ type: 'quote.expired', session });
+    }
+    return true;
+  }
+
+  /**
    * Mark a session as paid and fire the payment.confirmed webhook.
    */
   async markPaid(orderId: bigint, txHash: string): Promise<void> {

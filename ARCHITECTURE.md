@@ -126,13 +126,8 @@ factory (with HMAC-SHA256 signing) is tracked as a v0.5 roadmap item — see
 { type: 'payment.underpayment', session: CheckoutSession, txHash: string, reason: string }
 
 // Quote expired — price may have changed.
-// NOTE: no code path currently emits this event. The expiry transition
-// (pending/submitting → expired) is owned by the open stuck-session expiry
-// issue and will produce this event when that work ships.
 { type: 'quote.expired', session: CheckoutSession }
 ```
-
-**Review cases and recommended merchant action:**
 
 | Case | Webhook type(s) | Session status | Recommended action |
 |------|----------------|----------------|-------------------|
