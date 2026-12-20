@@ -529,11 +529,11 @@ These are explicitly out of scope for v1 but should be tracked as GitHub issues:
 |------|-------|
 | Shopify plugin | App review + OAuth + Liquid templates — different architecture |
 | WooCommerce plugin | WordPress plugin architecture — different build/release pipeline |
-| Reflector oracle | **Shipped** — `ReflectorPriceSource` in `packages/core/src/reflector-price-source.ts`, tested in `packages/core/src/__tests__/reflector-price-source.test.ts`; demo wiring tracked separately |
+| Reflector oracle | **Shipped** — `ReflectorPriceSource` in `packages/core/src/reflector-price-source.ts`, tested in `packages/core/src/__tests__/reflector-price-source.test.ts`; enable with `PRICE_SOURCE=reflector` in the demo server |
 | Automated refunds | Requires signed tx capability — careful key management required |
 | Multi-merchant | Session isolation, per-merchant config |
-| Persistent storage | **Shipped** — `SqliteSessionStore` and `SqliteIdempotencyStore` in `packages/server/src/sqlite-store.ts`, tested in `packages/server/src/__tests__/sqlite-store.test.ts`; demo wiring tracked separately |
-| Webhook signing | **Shipped** — `createHttpWebhookHandler` in `packages/server/src/http-webhook-handler.ts`, tested in `packages/server/src/__tests__/http-webhook-handler.test.ts`; demo wiring tracked separately |
+| Persistent storage | **Shipped** — `SqliteSessionStore` and `SqliteIdempotencyStore` in `packages/server/src/sqlite-store.ts`, tested in `packages/server/src/__tests__/sqlite-store.test.ts`; enable with `SESSION_STORE=sqlite` in the demo server |
+| Webhook signing | **Shipped** — `createHttpWebhookHandler` in `packages/server/src/http-webhook-handler.ts`, tested in `packages/server/src/__tests__/http-webhook-handler.test.ts`; enable with `WEBHOOK_URL` and `WEBHOOK_SECRET` in the demo server |
 | Dashboard UI | Merchant review queue for flagged payments |
 | Stuck-session expiry | **Resolved** — `pending` and `submitting` sessions both transition to `expired` via GET /api/checkout/:orderId and the demo sweep; late payments for expired sessions fire a `payment.review_required` webhook (see Gap 1 above) |
 | Background sweep | **Resolved** — `setInterval` sweep in `packages/demo/src/server.ts` (see Gap 2 above) |
