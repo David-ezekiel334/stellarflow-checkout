@@ -15,7 +15,7 @@
  *   - handleInBrowserPay() signs and submits via the mocked wallet kit
  */
 
-import { init, StellarFlowWidget } from '../widget.js';
+import { init, StellarFlowWidget, WIDGET_STRINGS } from '../widget.js';
 import { StellarWalletsKit } from '@creit.tech/stellar-wallets-kit/sdk';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -780,5 +780,257 @@ describe('startPolling failure budget', () => {
     await tickPollInterval();
     expect(widget.pollInterval).toBeNull();
     expect(errorEvents).toHaveLength(1);
+  });
+});
+
+// ─── Issue #129: stellarflow:expired event ────────────────────────────────────
+
+describe('stellarflow:expired event (issue #129)', () => {
+  let activeWidget;
+
+  afterEach(() => {
+    if (activeWidget) activeWidget.closeModal();
+    activeWidget = null;
+    jest.useRealTimers();
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+  });
+
+  async function flushMicrotasks() {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  }
+
+  it('an expired poll response dispatches exactly one stellarflow:expired event carrying the orderId', async () => {
+    jest.useFakeTimers();
+    const orderId = 'order-expiry-1';
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+    });
+    widget.render();
+    activeWidget = widget;
+    const session = makeSession(orderId);
+
+    global.fetch = jest.fn((url, opts = {}) => {
+      const method = (opts.method || 'GET').toUpperCase();
+      if (method === 'GET' && url.endsWith('/api/network')) {
+        return Promise.resolve(jsonResponse(NETWORK_INFO));
+      }
+      if (method === 'POST' && url.endsWith('/api/checkout')) {
+        return Promise.resolve(jsonResponse(session));
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${method} ${url}`));
+    });
+
+    await widget.open();
+
+    const expiredEvents = [];
+    el.addEventListener('stellarflow:expired', (e) => expiredEvents.push(e.detail));
+
+    // Switch polling to return expired status
+    global.fetch = jest.fn().mockResolvedValue(jsonResponse({ status: 'expired' }));
+
+    jest.advanceTimersByTime(3000);
+    await flushMicrotasks();
+
+    expect(expiredEvents).toHaveLength(1);
+    expect(expiredEvents[0].orderId).toBe(orderId);
+  });
+
+  it('polling stops after the expired status is received', async () => {
+    jest.useFakeTimers();
+    const orderId = 'order-expiry-2';
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+    });
+    widget.render();
+    activeWidget = widget;
+    const session = makeSession(orderId);
+
+    global.fetch = jest.fn((url, opts = {}) => {
+      const method = (opts.method || 'GET').toUpperCase();
+      if (method === 'GET' && url.endsWith('/api/network')) {
+        return Promise.resolve(jsonResponse(NETWORK_INFO));
+      }
+      if (method === 'POST' && url.endsWith('/api/checkout')) {
+        return Promise.resolve(jsonResponse(session));
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${method} ${url}`));
+    });
+
+    await widget.open();
+
+    const expiredEvents = [];
+    el.addEventListener('stellarflow:expired', (e) => expiredEvents.push(e.detail));
+
+    global.fetch = jest.fn().mockResolvedValue(jsonResponse({ status: 'expired' }));
+
+    jest.advanceTimersByTime(3000);
+    await flushMicrotasks();
+
+    // Polling should have stopped
+    expect(widget.pollInterval).toBeNull();
+
+    // Additional ticks must not fire additional events
+    jest.advanceTimersByTime(3000);
+    await flushMicrotasks();
+    jest.advanceTimersByTime(3000);
+    await flushMicrotasks();
+
+    expect(expiredEvents).toHaveLength(1);
+  });
+});
+
+// ─── Issue #130: data-theme, data-strings, and reduced-motion ─────────────────
+
+describe('data-theme attribute (issue #130)', () => {
+  it('data-theme="dark" adds sf-theme-dark class to the container on render', () => {
+    const el = document.createElement('div');
+    el.setAttribute('data-stellarflow', '');
+    el.setAttribute('data-api-url', 'https://store.example.com');
+    el.setAttribute('data-fiat-amount', '9.99');
+    el.setAttribute('data-asset', 'XLM');
+    el.setAttribute('data-label', 'Test');
+    el.setAttribute('data-theme', 'dark');
+    document.body.appendChild(el);
+
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+      theme: 'dark',
+    });
+    widget.render();
+
+    expect(el.classList.contains('sf-theme-dark')).toBe(true);
+  });
+
+  it('without data-theme the container does not receive sf-theme-dark', () => {
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+      theme: 'light',
+    });
+    widget.render();
+
+    expect(el.classList.contains('sf-theme-dark')).toBe(false);
+  });
+
+  it('init() reads data-theme="dark" and passes it to the widget', () => {
+    const el = document.createElement('div');
+    el.setAttribute('data-stellarflow', '');
+    el.setAttribute('data-api-url', 'https://store.example.com');
+    el.setAttribute('data-fiat-amount', '9.99');
+    el.setAttribute('data-asset', 'XLM');
+    el.setAttribute('data-label', 'Test');
+    el.setAttribute('data-theme', 'dark');
+    document.body.appendChild(el);
+
+    init();
+
+    expect(el.classList.contains('sf-theme-dark')).toBe(true);
+  });
+});
+
+describe('data-strings attribute (issue #130)', () => {
+  it('a valid data-strings JSON object overrides the matching string in the rendered button', () => {
+    const el = document.createElement('div');
+    el.setAttribute('data-stellarflow', '');
+    el.setAttribute('data-api-url', 'https://store.example.com');
+    el.setAttribute('data-fiat-amount', '9.99');
+    el.setAttribute('data-asset', 'XLM');
+    el.setAttribute('data-label', 'Test');
+    el.setAttribute('data-strings', JSON.stringify({ triggerLabel: 'Pagar con Stellar' }));
+    document.body.appendChild(el);
+
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+      stringsRaw: JSON.stringify({ triggerLabel: 'Pagar con Stellar' }),
+    });
+    widget.render();
+
+    const btn = el.querySelector('button');
+    expect(btn.textContent).toContain('Pagar con Stellar');
+  });
+
+  it('unknown keys in data-strings are ignored — no error, defaults unchanged', () => {
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const el = makeContainer();
+      const widget = new StellarFlowWidget(el, {
+        apiUrl: 'https://store.example.com',
+        fiatAmount: '9.99',
+        asset: 'XLM',
+        label: 'Test',
+        stringsRaw: JSON.stringify({ unknownKey: 'whatever', anotherUnknown: 'value' }),
+      });
+      widget.render();
+
+      // No console.error for unknown keys
+      expect(spy).not.toHaveBeenCalled();
+      // Trigger label defaults to the standard value
+      const btn = el.querySelector('button');
+      expect(btn.textContent).toContain(WIDGET_STRINGS.triggerLabel);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('invalid JSON in data-strings logs one console.error and falls back to defaults', () => {
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const el = makeContainer();
+      const widget = new StellarFlowWidget(el, {
+        apiUrl: 'https://store.example.com',
+        fiatAmount: '9.99',
+        asset: 'XLM',
+        label: 'Test',
+        stringsRaw: 'this is not json {{{',
+      });
+      widget.render();
+
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0].join(' ')).toContain('invalid JSON');
+      // Trigger label defaults
+      const btn = el.querySelector('button');
+      expect(btn.textContent).toContain(WIDGET_STRINGS.triggerLabel);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('reduced-motion CSS rule (issue #130)', () => {
+  it('the injected <style> element text contains a prefers-reduced-motion block', () => {
+    // init() calls injectStyles() which writes the <style> tag
+    const el = document.createElement('div');
+    el.setAttribute('data-stellarflow', '');
+    el.setAttribute('data-api-url', 'https://store.example.com');
+    el.setAttribute('data-fiat-amount', '9.99');
+    el.setAttribute('data-asset', 'XLM');
+    el.setAttribute('data-label', 'Test');
+    document.body.appendChild(el);
+
+    init();
+
+    const styleEl = document.head.querySelector('style');
+    expect(styleEl).not.toBeNull();
+    expect(styleEl.textContent).toContain('prefers-reduced-motion');
+    expect(styleEl.textContent).toContain('animation: none');
+    expect(styleEl.textContent).toContain('transition: none');
   });
 });

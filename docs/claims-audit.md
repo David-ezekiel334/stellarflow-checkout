@@ -266,6 +266,17 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | negative release amount fails with `InvalidAmount` before any transfer | Issue #128 | `contracts/escrow/src/lib.rs` `release()` amount guard | `test_release_negative_amount_rejected` | VERIFIED |
 | negative refund amount fails with `InvalidAmount` before any transfer | Issue #128 | `contracts/escrow/src/lib.rs` `refund()` amount guard | `test_refund_negative_amount_rejected` | VERIFIED |
 | refund of exactly the remaining balance settles terminally (status `Refunded`, remaining `0`) | Issue #128 | `contracts/escrow/src/lib.rs` `refund()` | `test_refund_exact_remaining_settles_terminally` | VERIFIED |
+| expired poll response dispatches exactly one `stellarflow:expired` event carrying the `orderId` | Issue #129 | `packages/widget/src/widget.js` `applyStatus()` case `'expired'` | `an expired poll response dispatches exactly one stellarflow:expired event carrying the orderId` | VERIFIED |
+| polling stops after the expired status is received; no further events fire | Issue #129 | `packages/widget/src/widget.js` `stopPolling()` in expired branch | `polling stops after the expired status is received` | VERIFIED |
+| `data-theme="dark"` adds `sf-theme-dark` class to the container on render | Issue #130 | `packages/widget/src/widget.js` `render()` | `data-theme="dark" adds sf-theme-dark class to the container on render` | VERIFIED |
+| `data-strings` JSON object overrides the matching string in the rendered button | Issue #130 | `packages/widget/src/widget.js` `_resolveStrings()` | `a valid data-strings JSON object overrides the matching string in the rendered button` | VERIFIED |
+| Unknown keys in `data-strings` are silently ignored | Issue #130 | `packages/widget/src/widget.js` `_resolveStrings()` | `unknown keys in data-strings are ignored — no error, defaults unchanged` | VERIFIED |
+| Invalid JSON in `data-strings` logs one `console.error` and falls back to defaults | Issue #130 | `packages/widget/src/widget.js` `_resolveStrings()` | `invalid JSON in data-strings logs one console.error and falls back to defaults` | VERIFIED |
+| Injected `<style>` contains a `prefers-reduced-motion: reduce` block disabling animation and transitions | Issue #130 | `packages/widget/src/widget.js` `STYLES` constant | `the injected <style> element text contains a prefers-reduced-motion block` | VERIFIED |
+| Re-rendered onPaid callback is the one invoked by later events (no stale closure) | `packages/react/src/index.tsx` useEffect ref-based callbacks | `StellarFlowCheckout` onPaidRef | `re-rendered onPaid callback is the one invoked by later events (no stale closure)` | VERIFIED |
+| stellarflow:error event reaches the onError prop with the widget's message detail | `packages/react/src/index.tsx` stellarflow:error listener | `StellarFlowCheckout` handleError | `stellarflow:error dispatched from the container reaches the onError prop` | VERIFIED |
+| Re-rendered onError callback is the one invoked by later events | `packages/react/src/index.tsx` useEffect ref-based callbacks | `StellarFlowCheckout` onErrorRef | `re-rendered onError callback is the one invoked by later events` | VERIFIED |
+| onError does not fire after unmount | `packages/react/src/index.tsx` cleanup in `useEffect` return | `StellarFlowCheckout` removeEventListener | `does not call onError after unmount` | VERIFIED |
 
 ---
 

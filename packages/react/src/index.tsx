@@ -13,12 +13,17 @@
  *     label="Digital Download"
  *     onPaid={(detail) => fulfil(detail.orderId)}
  *     onReview={(detail) => flag(detail.orderId)}
+ *     onError={(detail) => report(detail.message)}
  *   />
  *
  * The component renders a <div> carrying the equivalent data-* attributes that
  * the vanilla widget reads, then calls StellarFlow.init() scoped to that div on
  * mount. Event listeners are removed and the container is cleaned up on unmount
  * so repeated mount/unmount cycles do not accumulate Pay buttons.
+ *
+ * Callback freshness: onPaid, onReview, and onError are stored in refs updated
+ * on every render. The registered listeners read ref.current, so the latest
+ * callback is always invoked without re-registering listeners on every render.
  *
  * react and react-dom are peer dependencies — they are not bundled here.
  */
@@ -36,6 +41,10 @@ export interface ReviewDetail {
   status: string;
 }
 
+export interface ErrorDetail {
+  message: string;
+}
+
 export interface StellarFlowCheckoutProps {
   /** Base URL of your StellarFlow server (required). */
   apiUrl: string;
@@ -49,6 +58,12 @@ export interface StellarFlowCheckoutProps {
   onPaid?: (detail: PaidDetail) => void;
   /** Called when a stellarflow:review event fires from the widget container. */
   onReview?: (detail: ReviewDetail) => void;
+  /**
+   * Called when a stellarflow:error event fires from the widget container.
+   * The widget dispatches this event for checkout-creation failures, polling
+   * loss, and submission errors.
+   */
+  onError?: (detail: ErrorDetail) => void;
 }
 
 // ─── StellarFlow global declaration ──────────────────────────────────────────
@@ -68,6 +83,10 @@ declare global {
  * widget inside a scoped container. Each mounted instance gets a unique class
  * derived from React's useId(), so multiple instances on one page do not
  * interfere with each other.
+ *
+ * Callbacks (onPaid, onReview, onError) are stored in refs and updated on every
+ * render. The registered event listeners read ref.current so they always invoke
+ * the latest callback without being re-registered after a re-render.
  */
 export function StellarFlowCheckout({
   apiUrl,
@@ -76,6 +95,7 @@ export function StellarFlowCheckout({
   label,
   onPaid,
   onReview,
+  onError,
 }: StellarFlowCheckoutProps): React.ReactElement {
   // useId() produces a stable, unique string per component instance.
   // We sanitise it into a valid CSS class name (no colons or other illegal chars).
@@ -84,26 +104,39 @@ export function StellarFlowCheckout({
 
   const containerRef = useRef<HTMLDivElement>(null);
 
+  // Store callbacks in refs so the registered listeners always read the latest
+  // version without needing to be re-registered on every render.
+  const onPaidRef = useRef(onPaid);
+  const onReviewRef = useRef(onReview);
+  const onErrorRef = useRef(onError);
+
+  // Update refs on every render so they always point to the current callbacks.
+  onPaidRef.current = onPaid;
+  onReviewRef.current = onReview;
+  onErrorRef.current = onError;
+
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    // Forward stellarflow:paid to the onPaid prop.
+    // Forward stellarflow:paid to the onPaid prop via ref.
     const handlePaid = (e: Event) => {
-      if (onPaid) {
-        onPaid((e as CustomEvent<PaidDetail>).detail);
-      }
+      onPaidRef.current?.((e as CustomEvent<PaidDetail>).detail);
     };
 
-    // Forward stellarflow:review to the onReview prop.
+    // Forward stellarflow:review to the onReview prop via ref.
     const handleReview = (e: Event) => {
-      if (onReview) {
-        onReview((e as CustomEvent<ReviewDetail>).detail);
-      }
+      onReviewRef.current?.((e as CustomEvent<ReviewDetail>).detail);
+    };
+
+    // Forward stellarflow:error to the onError prop via ref.
+    const handleError = (e: Event) => {
+      onErrorRef.current?.((e as CustomEvent<ErrorDetail>).detail);
     };
 
     container.addEventListener('stellarflow:paid', handlePaid);
     container.addEventListener('stellarflow:review', handleReview);
+    container.addEventListener('stellarflow:error', handleError);
 
     // Initialise the widget scoped to this instance's class selector.
     if (typeof window !== 'undefined' && window.StellarFlow?.init) {
@@ -113,6 +146,7 @@ export function StellarFlowCheckout({
     return () => {
       container.removeEventListener('stellarflow:paid', handlePaid);
       container.removeEventListener('stellarflow:review', handleReview);
+      container.removeEventListener('stellarflow:error', handleError);
 
       // Remove all child nodes so a future remount starts with a clean container.
       // The container element itself is kept by React; only its contents are cleared.
@@ -120,8 +154,9 @@ export function StellarFlowCheckout({
         container.removeChild(container.firstChild);
       }
     };
-  // The effect runs only on mount/unmount. We capture onPaid/onReview via refs
-  // so the latest callbacks are always invoked without re-registering listeners.
+  // The effect runs only on mount/unmount. Callbacks are captured via refs
+  // updated on every render, so the latest callbacks are always invoked
+  // without re-registering listeners.
   }, []);
 
   return (

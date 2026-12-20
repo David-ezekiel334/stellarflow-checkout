@@ -12,6 +12,45 @@ checklist.
 
 ## [Unreleased]
 
+### 2025-07-15 — fix/react-stale-callbacks-error-event-131
+
+**Changes:**
+- `packages/react/src/index.tsx`: fixed stale-closure bug — `onPaid`, `onReview`, and new `onError` callbacks are now stored in refs updated on every render; registered listeners read `ref.current`, so a re-rendered callback is always the one invoked without re-registering listeners. The misleading comment claiming refs were used has been replaced with an accurate description. Added optional `onError?: (detail: ErrorDetail) => void` prop forwarded from a `stellarflow:error` listener on the container, mirroring the paid/review wiring.
+- `packages/react/src/tests/react-wrapper.test.tsx`: added tests: re-render with a new `onPaid` and assert the second callback fires for a later event (not the first); dispatch `stellarflow:error` and assert `onError` receives the message detail; re-render `onError` and assert the latest fires; assert `onError` does not fire after unmount.
+- `docs/good-first-issues.md`: added `onError` row to the props table and acceptance criteria.
+- `docs/claims-audit.md`: added VERIFIED rows for the new tests.
+- `CHANGELOG.md`: this entry.
+
+**Why:** Issue #131 — the `useEffect` closed over the first render's `onPaid` and `onReview` props with an empty dependency array, so a parent re-rendering with a new callback kept invoking the stale one for the lifetime of the component. The `stellarflow:error` event (fired for checkout-creation failures, polling loss, and submission errors) had no wrapper prop at all.
+
+closes #131
+
+### 2025-07-15 — feat/widget-theme-strings-motion-130
+
+**Changes:**
+- `packages/widget/src/widget.js`: exported `WIDGET_STRINGS` constant with stable English-string keys; `_resolveStrings()` merges defaults with `data-strings` overrides (invalid JSON → `console.error` + fallback; unknown keys ignored); all customer-visible strings rendered via `_resolveStrings()`. Added `data-theme="dark"` support: `sf-theme-dark` class applied to the container on `render()` and to the modal backdrop on `showModal()`. CSS gains a full dark-palette block under `.sf-theme-dark` and a `@media (prefers-reduced-motion: reduce)` block setting spinner animation and all transitions to `none`.
+- `packages/widget/src/__tests__/widget.test.js`: added test suites for `data-theme` (dark class applied; light default unchanged; `init()` reads the attribute), `data-strings` (override renders; unknown keys ignored; invalid JSON logs once and falls back), and reduced-motion (injected `<style>` contains the `prefers-reduced-motion` rule).
+- `README.md`: "Embed the widget" section documents `data-theme` and `data-strings` attributes with a table and example.
+- `docs/claims-audit.md`: added VERIFIED rows for the new capabilities.
+- `CHANGELOG.md`: this entry.
+
+**Why:** Issue #130 — every customer-visible string was a hard-coded English literal; the modal palette was fixed to light backgrounds; animations fired unconditionally with no respect for the OS reduced-motion preference.
+
+closes #130
+
+### 2025-07-15 — fix/widget-expiry-event-129
+
+**Changes:**
+- `packages/widget/src/widget.js`: the `case 'expired':` branch in `applyStatus()` now dispatches `stellarflow:expired` with `{ bubbles: true, detail: { orderId } }` from the container, mirroring the shape of `stellarflow:paid`. The file header comment's event list is updated to include the new event.
+- `packages/widget/src/__tests__/widget.test.js`: added two tests in the `stellarflow:expired event` suite — a fake `{ status: 'expired' }` poll response dispatches exactly one event carrying the `orderId`; a second tick after expiry dispatches no further events (polling has stopped).
+- `README.md`: "Embed the widget" event-listener snippet updated to include `stellarflow:expired`.
+- `docs/claims-audit.md`: added VERIFIED rows for the new tests.
+- `CHANGELOG.md`: this entry.
+
+**Why:** Issue #129 — a storefront embedding the widget had no programmatic signal when a quote lapsed, preventing retry buttons, stock release, or pending-order UI dismissal.
+
+closes #129
+
 ### 2025-07-15 — fix/escrow-refund-bounds-error-codes-128
 
 **Changes:**
