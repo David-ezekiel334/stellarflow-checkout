@@ -12,6 +12,20 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-27 — ci/dependabot-config-136
+
+**Changes:**
+- `.github/dependabot.yml` (new): Dependabot configuration with four ecosystem entries. npm at the repository root (weekly on Monday, minor/patch updates grouped into one proposal per week, major proposals individual). Cargo at `contracts/escrow` (weekly, `soroban-sdk` and `ed25519-dalek` excluded from major-version proposals). GitHub Actions at the root (weekly). No Docker or pip entries — no Dockerfile or Python files exist.
+- `CONTRIBUTING.md`: added "Automated dependency updates" section under the Workflow heading documenting the three ecosystems, the exclusion rationale for the Cargo pins, and the merge expectations (CI must pass, lockfile must be committed, CHANGELOG entry required).
+
+**Why:** Issue #136 — the repository had no dependency-update configuration. All npm packages use caret ranges, the contract crate commits its lockfile, and two workflow files pin action tags, but nothing proposed updates proactively. Drift is only noticed when something breaks.
+
+**Tests:** `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run verify:sri`, `bash scripts/check_claims.sh` all pass. No proposals are opened by this change itself; Dependabot will open proposals on its first scheduled run after the file merges.
+
+**Limits:** This configures proposals only — it does not apply any update, migrate ranges to exact pins, or add any scheduled CI job. The Docker ecosystem is intentionally absent.
+
+closes #136
+
 ### 2025-07-15 — docs/readme-architecture-fixes-133
 
 **Changes:**
