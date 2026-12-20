@@ -40,7 +40,13 @@ export interface DemoConfig {
   cursorFile: string;
   /** Session store backend: 'memory' | 'sqlite' */
   sessionStore: 'memory' | 'sqlite';
-  /** SQLite database path (used only when sessionStore='sqlite') */
+  /**
+   * Escrow checkout session store backend: 'memory' | 'sqlite'.
+   * SQLite reuses SQLITE_DB_PATH (shared with the classic session and
+   * idempotency stores), so escrow sessions survive a server restart.
+   */
+  escrowSessionStore: 'memory' | 'sqlite';
+  /** SQLite database path (used only when a sqlite backend is selected) */
   sqliteDbPath: string;
   /** Price source backend: 'coingecko' | 'reflector' */
   priceSource: 'coingecko' | 'reflector';
@@ -186,6 +192,15 @@ export function resolveDemoConfig(env: NodeJS.ProcessEnv): DemoConfig {
     sessionStoreRaw === 'sqlite' ? 'sqlite' : 'memory'
   ) as 'memory' | 'sqlite';
 
+  // Escrow checkout sessions can persist independently of the classic
+  // checkout store: funds sit in the on-chain escrow contract either way, but
+  // only a persistent store lets the server keep validating submits and
+  // settling those sessions after a restart.
+  const escrowSessionStoreRaw = env.ESCROW_SESSION_STORE ?? 'memory';
+  const escrowSessionStore = (
+    escrowSessionStoreRaw === 'sqlite' ? 'sqlite' : 'memory'
+  ) as 'memory' | 'sqlite';
+
   const sqliteDbPath = env.SQLITE_DB_PATH ?? './stellarflow-sessions.db';
 
   // ─── Price source ───────────────────────────────────────────────────────────
@@ -235,6 +250,7 @@ export function resolveDemoConfig(env: NodeJS.ProcessEnv): DemoConfig {
     corsOrigin,
     cursorFile,
     sessionStore,
+    escrowSessionStore,
     sqliteDbPath,
     priceSource,
     reflectorContractId,

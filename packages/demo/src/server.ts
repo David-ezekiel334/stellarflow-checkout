@@ -15,6 +15,7 @@
  *
  * Environment-switched wiring (see .env.example for all options):
  *   SESSION_STORE=memory|sqlite         — default: memory
+ *   ESCROW_SESSION_STORE=memory|sqlite  — default: memory; sqlite reuses SQLITE_DB_PATH
  *   PRICE_SOURCE=coingecko|reflector    — default: coingecko
  *   WEBHOOK_URL + WEBHOOK_SECRET        — when both set, adds HTTP delivery alongside console log
  *   ESCROW_DEFAULT_TIMEOUT_LEDGERS      — forwarded to escrow router (see escrow-router.ts)

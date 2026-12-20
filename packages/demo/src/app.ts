@@ -26,6 +26,8 @@ import {
   InMemorySessionStore,
   SqliteSessionStore,
   SqliteIdempotencyStore,
+  InMemoryEscrowSessionStore,
+  SqliteEscrowSessionStore,
   SessionManager,
   PaymentProcessor,
   createCheckoutRouter,
@@ -43,6 +45,11 @@ import type { DemoConfig } from './config';
 export interface DemoAppDeps {
   /** Override the session store (e.g. a fresh InMemorySessionStore in tests) */
   sessionStore?: InMemorySessionStore | SqliteSessionStore;
+  /**
+   * Override the escrow checkout session store (in-memory or SQLite).
+   * Injected tests keep ownership of the instance, including close().
+   */
+  escrowSessionStore?: InMemoryEscrowSessionStore | SqliteEscrowSessionStore;
   /** Override the price source (e.g. a mock in tests) */
   priceSource?: PriceSource;
   /** Override express-rate-limit settings (e.g. max: 2 to trigger 429 quickly) */
@@ -94,6 +101,25 @@ export function buildDemoApp(config: DemoConfig, deps: DemoAppDeps = {}): DemoAp
   } else {
     sessionStore = new InMemorySessionStore();
     console.log('[store] Session store: in-memory (default)');
+  }
+
+  // ─── Escrow checkout session store ────────────────────────────────────────
+
+  // The escrow router keeps its own store instance so the classic and escrow
+  // flows stay independently configurable (SESSION_STORE vs
+  // ESCROW_SESSION_STORE). SQLite reuses the same database file. The
+  // in-flight submit guard stays in router memory on purpose: it only needs
+  // to cover concurrent requests within one process.
+  let escrowSessionStore: InMemoryEscrowSessionStore | SqliteEscrowSessionStore;
+
+  if (deps.escrowSessionStore) {
+    escrowSessionStore = deps.escrowSessionStore;
+  } else if (config.escrowSessionStore === 'sqlite') {
+    escrowSessionStore = new SqliteEscrowSessionStore(config.sqliteDbPath);
+    console.log(`[store] Escrow session store: SQLite (${config.sqliteDbPath})`);
+  } else {
+    escrowSessionStore = new InMemoryEscrowSessionStore();
+    console.log('[store] Escrow session store: in-memory (default)');
   }
 
   // ─── Price source ───────────────────────────────────────────────────────────
@@ -208,8 +234,11 @@ export function buildDemoApp(config: DemoConfig, deps: DemoAppDeps = {}): DemoAp
   });
   app.use('/api', checkoutRouter);
 
-  // Soroban escrow router
-  const escrowRouter = createEscrowRouterFromEnv(config.network);
+  // Soroban escrow router — the store instance is passed in so this app owns
+  // its lifecycle (including close() on cleanup) regardless of backend.
+  const escrowRouter = createEscrowRouterFromEnv(config.network, {
+    sessionStore: escrowSessionStore,
+  });
   app.use('/api', escrowRouter);
 
   // ─── SEP-0007 well-known stellar.toml ───────────────────────────────────────
@@ -242,6 +271,7 @@ export function buildDemoApp(config: DemoConfig, deps: DemoAppDeps = {}): DemoAp
       merchant: config.merchantAddress,
       quoteTtlMs: config.quoteTtlMs,
       sessionStore: config.sessionStore,
+      escrowSessionStore: config.escrowSessionStore,
       priceSource: config.priceSource,
       usdcQuoteMode: config.usdcMode,
     });
@@ -272,6 +302,11 @@ export function buildDemoApp(config: DemoConfig, deps: DemoAppDeps = {}): DemoAp
     if (config.sessionStore === 'sqlite' && !deps.sessionStore) {
       (sessionStore as SqliteSessionStore).close();
       sqliteIdempotencyStore?.close();
+    }
+    // Close the escrow store only when this app created it; injected stores
+    // (tests) keep ownership.
+    if (config.escrowSessionStore === 'sqlite' && !deps.escrowSessionStore) {
+      (escrowSessionStore as SqliteEscrowSessionStore).close();
     }
   }
 

@@ -121,17 +121,50 @@ function sendApiError(
   res.status(status).json(body);
 }
 
-// ─── In-memory session store ──────────────────────────────────────────────────
+// ─── Session store abstraction ──────────────────────────────────────────────────
 
 /**
- * EscrowSessionStore encapsulates the in-memory session state.
- * Instantiated per createEscrowRouter call so test routers don't share state.
+ * EscrowSessionStore is the persistence contract for escrow checkout
+ * sessions. The router awaits every call, so implementations may be
+ * synchronous (in-memory) or backed by a database.
+ *
+ * Contract notes for persistent implementations (see SqliteEscrowSessionStore):
+ * - Amounts are bigint strings and MUST be stored losslessly (SQLite TEXT).
+ * - `create` assigns the sessionId and the cryptographically random orderId;
+ *   the sessionId counter must be seeded from the highest stored value so a
+ *   restart never re-issues a session id.
+ * - `update` merges a partial patch into the stored session; updating an
+ *   unknown orderId is a no-op (matching the in-memory Map behaviour).
  */
-class EscrowSessionStore {
+export interface EscrowSessionStore {
+  create(
+    params: Omit<
+      EscrowCheckoutSession,
+      'sessionId' | 'orderId' | 'status' | 'createdAt' | 'remainingAmount'
+    >,
+  ): Promise<EscrowCheckoutSession>;
+  get(orderId: string): Promise<EscrowCheckoutSession | undefined>;
+  update(orderId: string, updates: Partial<EscrowCheckoutSession>): Promise<void>;
+  delete(orderId: string): Promise<void>;
+}
+
+/**
+ * InMemoryEscrowSessionStore keeps escrow sessions in a per-router Map.
+ * Instantiated per createEscrowRouter call so test routers don't share state.
+ * A restart loses every session; the on-chain escrow record itself is
+ * unaffected — use SqliteEscrowSessionStore (ESCROW_SESSION_STORE=sqlite)
+ * when sessions must survive restarts.
+ */
+export class InMemoryEscrowSessionStore implements EscrowSessionStore {
   private readonly sessions = new Map<string, EscrowCheckoutSession>();
   private counter = 0n;
 
-  create(params: Omit<EscrowCheckoutSession, 'sessionId' | 'orderId' | 'status' | 'createdAt' | 'remainingAmount'>): EscrowCheckoutSession {
+  async create(
+    params: Omit<
+      EscrowCheckoutSession,
+      'sessionId' | 'orderId' | 'status' | 'createdAt' | 'remainingAmount'
+    >,
+  ): Promise<EscrowCheckoutSession> {
     this.counter += 1n;
     const sessionId = this.counter.toString();
     const orderId = generateOrderId();
@@ -149,18 +182,18 @@ class EscrowSessionStore {
     return session;
   }
 
-  get(orderId: string): EscrowCheckoutSession | undefined {
+  async get(orderId: string): Promise<EscrowCheckoutSession | undefined> {
     return this.sessions.get(orderId);
   }
 
-  update(orderId: string, updates: Partial<EscrowCheckoutSession>): void {
+  async update(orderId: string, updates: Partial<EscrowCheckoutSession>): Promise<void> {
     const session = this.sessions.get(orderId);
     if (session) {
       this.sessions.set(orderId, { ...session, ...updates });
     }
   }
 
-  delete(orderId: string): void {
+  async delete(orderId: string): Promise<void> {
     this.sessions.delete(orderId);
   }
 }
@@ -177,7 +210,7 @@ export interface EscrowRouterOptions {
    */
   releaseApiKey?: string;
   defaultTimeoutLedgers?: number;
-  /** Inject a custom store for testing. If omitted, a fresh store is created. */
+  /** Inject a custom session store (in-memory or SQLite) for testing or persistence. If omitted, a fresh in-memory store is created. */
   sessionStore?: EscrowSessionStore;
 }
 
@@ -231,7 +264,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
     : null;
 
   const networkPassphrase = NETWORK_PASSPHRASES[network];
-  const store = opts.sessionStore ?? new EscrowSessionStore();
+  const store = opts.sessionStore ?? new InMemoryEscrowSessionStore();
 
   /**
    * In-flight guard: set of orderIds currently being submitted to chain.
@@ -351,7 +384,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       }
 
       // Create session (assigns random orderId)
-      const session = store.create({
+      const session = await store.create({
         payerAddress,
         merchantAddress,
         tokenContractId,
@@ -372,7 +405,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         unsignedXdr = result.unsignedXdr;
         passphrase = result.networkPassphrase;
       } catch (err) {
-        store.delete(session.orderId);
+        await store.delete(session.orderId);
         throw err;
       }
 
@@ -402,7 +435,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      const session = store.get(orderId ?? '');
+      const session = await store.get(orderId ?? '');
       if (!session) {
         sendApiError(res, 404, 'Escrow session not found');
         return;
@@ -458,12 +491,12 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       const record = await escrowClient!.getEscrow(session.orderId);
       const mismatch = verifyOnChainRecord(record, session);
       if (mismatch) {
-        store.update(orderId, { status: 'mismatch' });
+        await store.update(orderId, { status: 'mismatch' });
         sendApiError(res, 400, `On-chain record does not match session: ${mismatch}`, undefined, { txHash, status: 'mismatch' });
         return;
       }
 
-      store.update(orderId, {
+      await store.update(orderId, {
         status: 'deposited',
         payerUnlockLedger: record.deposited_at + record.timeout_ledgers,
         remainingAmount: record.remaining.toString(),
@@ -489,7 +522,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      const session = store.get(orderId ?? '');
+      const session = await store.get(orderId ?? '');
       if (!session) {
         sendApiError(res, 404, 'Escrow session not found');
         return;
@@ -542,7 +575,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      const session = store.get(orderId ?? '');
+      const session = await store.get(orderId ?? '');
       if (!session) {
         sendApiError(res, 404, 'Escrow session not found');
         return;
@@ -604,7 +637,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       // reports Released maps to the terminal session status.
       const releaseRecord = await escrowClient!.getEscrow(session.orderId);
       if (releaseRecord.status === 'Held') {
-        store.update(orderId, {
+        await store.update(orderId, {
           status: 'deposited',
           remainingAmount: releaseRecord.remaining.toString(),
         });
@@ -621,7 +654,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      store.update(orderId, { status: 'fulfilled', remainingAmount: '0' });
+      await store.update(orderId, { status: 'fulfilled', remainingAmount: '0' });
       res.json({ txHash, status: 'fulfilled', orderId, remainingAmount: '0' });
     } catch (err) {
       inFlight.delete((req.params.orderId ?? '') + ':release');
@@ -642,7 +675,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      const session = store.get(orderId ?? '');
+      const session = await store.get(orderId ?? '');
       if (!session) {
         sendApiError(res, 404, 'Escrow session not found');
         return;
@@ -698,7 +731,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      const session = store.get(orderId ?? '');
+      const session = await store.get(orderId ?? '');
       if (!session) {
         sendApiError(res, 404, 'Escrow session not found');
         return;
@@ -763,7 +796,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
       // reports Refunded maps to the terminal session status.
       const refundRecord = await escrowClient!.getEscrow(session.orderId);
       if (refundRecord.status === 'Held') {
-        store.update(orderId, {
+        await store.update(orderId, {
           status: 'deposited',
           remainingAmount: refundRecord.remaining.toString(),
         });
@@ -780,7 +813,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      store.update(orderId, { status: 'refunded', remainingAmount: '0' });
+      await store.update(orderId, { status: 'refunded', remainingAmount: '0' });
       res.json({ txHash, status: 'refunded', orderId, remainingAmount: '0' });
     } catch (err) {
       inFlight.delete((req.params.orderId ?? '') + ':refund');
@@ -801,7 +834,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      const session = store.get(orderId ?? '');
+      const session = await store.get(orderId ?? '');
       if (!session) {
         sendApiError(res, 404, 'Escrow session not found');
         return;
@@ -841,7 +874,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         return;
       }
 
-      const session = store.get(orderId ?? '');
+      const session = await store.get(orderId ?? '');
       if (!session) {
         sendApiError(res, 404, 'Escrow session not found');
         return;
@@ -913,7 +946,7 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
     try {
       const { orderId } = req.params;
 
-      const session = store.get(orderId ?? '');
+      const session = await store.get(orderId ?? '');
       if (!session) {
         res.status(404).json({ error: 'Escrow session not found' });
         return;
@@ -943,11 +976,15 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
           // Do not update status — return discrepancy for investigation
         } else {
           const onChainStatus = escrowRecordToSessionStatus(record);
-          const current = store.get(orderId ?? '')!;
+          const current = await store.get(orderId ?? '');
+          if (!current) {
+            res.status(404).json({ error: 'Escrow session not found' });
+            return;
+          }
           // Only update if not already in a terminal mismatch/failed state
           if (current.status !== 'mismatch' && current.status !== 'failed') {
             if (onChainStatus !== current.status) {
-              store.update(orderId ?? '', { status: onChainStatus });
+              await store.update(orderId ?? '', { status: onChainStatus });
             }
           }
         }
@@ -960,7 +997,11 @@ export function createEscrowRouter(opts: EscrowRouterOptions): Router {
         }
       }
 
-      const latestSession = store.get(orderId ?? '')!;
+      const latestSession = await store.get(orderId ?? '');
+      if (!latestSession) {
+        res.status(404).json({ error: 'Escrow session not found' });
+        return;
+      }
       res.json({
         orderId,
         status: latestSession.status,
@@ -1392,13 +1433,24 @@ function verifyOnChainRecord(
 
 // ─── Factory for demo/server.ts usage ────────────────────────────────────────
 
-export function createEscrowRouterFromEnv(network: StellarNetwork, releaseApiKey?: string): Router {
+/**
+ * Build the escrow router from environment variables.
+ *
+ * `opts.releaseApiKey` overrides RELEASE_API_KEY when provided. The session
+ * store is injectable so callers that own database lifecycles (the demo app,
+ * which closes SQLite handles on shutdown) can pass a persistent
+ * SqliteEscrowSessionStore; when omitted a fresh in-memory store is used.
+ */
+export function createEscrowRouterFromEnv(
+  network: StellarNetwork,
+  opts: { releaseApiKey?: string; sessionStore?: EscrowSessionStore } = {},
+): Router {
   const contractId = process.env['ESCROW_CONTRACT_ID'];
   const rpcUrl = process.env['SOROBAN_RPC_URL'] ?? SOROBAN_RPC_URLS[network];
   const isProd = process.env['NODE_ENV'] === 'production';
 
-  // Resolve the release key: explicit argument takes priority, then RELEASE_API_KEY env var.
-  const resolvedReleaseApiKey = releaseApiKey ?? process.env['RELEASE_API_KEY'];
+  // Resolve the release key: the explicit option takes priority, then RELEASE_API_KEY env var.
+  const resolvedReleaseApiKey = opts.releaseApiKey ?? process.env['RELEASE_API_KEY'];
 
   if (!contractId) {
     console.warn('[escrow] ESCROW_CONTRACT_ID is not set. Escrow routes will return 503.');
@@ -1433,9 +1485,11 @@ export function createEscrowRouterFromEnv(network: StellarNetwork, releaseApiKey
     network,
     releaseApiKey: resolvedReleaseApiKey,
     rpcClient: contractId ? new HttpSorobanRpcClient(rpcUrl, network) : undefined,
+    sessionStore: opts.sessionStore,
     ...(defaultTimeoutLedgers !== undefined ? { defaultTimeoutLedgers } : {}),
   });
 }
 
-// Export store for testing
-export { EscrowSessionStore };
+// The store contract (EscrowSessionStore) is exported inline above; the
+// in-memory implementation class is declared `export class`, so no duplicate
+// re-export list is needed here.

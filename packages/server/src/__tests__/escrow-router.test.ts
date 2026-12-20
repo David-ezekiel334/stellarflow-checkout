@@ -7,15 +7,19 @@
 
 import express from 'express';
 import request from 'supertest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import {
   Keypair, Account, TransactionBuilder, Contract,
   nativeToScVal, Networks, BASE_FEE,
 } from '@stellar/stellar-sdk';
 import {
   createEscrowRouter,
-  EscrowSessionStore,
+  InMemoryEscrowSessionStore,
   type EscrowRouterOptions,
 } from '../escrow-router';
+import { SqliteEscrowSessionStore } from '../sqlite-store';
 import {
   type SorobanRpcClient,
   EscrowClientError,
@@ -229,7 +233,7 @@ function createMockRpc(overrides?: Partial<jest.Mocked<SorobanRpcClient>>): jest
 function makeApp(opts: Partial<EscrowRouterOptions> = {}, rpc?: jest.Mocked<SorobanRpcClient>) {
   const app = express();
   app.use(express.json());
-  const store = new EscrowSessionStore();
+  const store = new InMemoryEscrowSessionStore();
   const router = createEscrowRouter({
     contractId: CONTRACT_ID,
     network: 'testnet',
@@ -925,7 +929,7 @@ describe('requireReleaseAuth', () => {
     try {
       // Router created with no releaseApiKey
       const rpc = createMockRpc();
-      const store = new EscrowSessionStore();
+      const store = new InMemoryEscrowSessionStore();
       const app = express();
       app.use(express.json());
       const router = createEscrowRouter({
@@ -2096,7 +2100,7 @@ describe('createEscrowRouterFromEnv — ESCROW_DEFAULT_TIMEOUT_LEDGERS', () => {
     const mockRpc = createMockRpc();
     const app = express();
     app.use(express.json());
-    const store = new EscrowSessionStore();
+    const store = new InMemoryEscrowSessionStore();
     const router = createEscrowRouter({
       contractId: CONTRACT_ID,
       network: 'testnet',
@@ -2173,7 +2177,7 @@ describe('createEscrowRouterFromEnv — RELEASE_API_KEY resolution', () => {
     process.env['RELEASE_API_KEY'] = RELEASE_KEY;
 
     // Build a router via the factory (no second arg — relies on env fallback)
-    const store = new EscrowSessionStore();
+    const store = new InMemoryEscrowSessionStore();
     const mockRpc = createMockRpc();
     // We can't use createEscrowRouterFromEnv directly because it creates a real
     // HttpSorobanRpcClient. Exercise the key-resolution logic directly instead:
@@ -2316,5 +2320,104 @@ describe('Error envelope shape', () => {
     // txHash and status must NOT be top-level keys
     expect(res.body).not.toHaveProperty('txHash');
     expect(res.body).not.toHaveProperty('status');
+  });
+});
+
+// ─── SqliteEscrowSessionStore — router restart persistence (#176) ──────────
+
+describe('SqliteEscrowSessionStore — router restart persistence (#176)', () => {
+  function buildRouterWithStore(store: SqliteEscrowSessionStore, rpc: jest.Mocked<SorobanRpcClient>) {
+    const app = express();
+    app.use(express.json());
+    const router = createEscrowRouter({
+      contractId: CONTRACT_ID,
+      network: 'testnet',
+      rpcClient: rpc,
+      releaseApiKey: RELEASE_API_KEY,
+      sessionStore: store,
+    });
+    app.use('/api', router);
+    return app;
+  }
+
+  const createBody = {
+    payerAddress: PAYER,
+    merchantAddress: MERCHANT,
+    tokenContractId: TOKEN_ID,
+    amount: AMOUNT,
+  };
+
+  it('a session created before a restart can be submitted and settled afterwards', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-escrow-restart-'));
+    const dbPath = path.join(dir, 'escrow.db');
+    const rpc = createMockRpc();
+    try {
+      // Instance A creates the session, then "restarts".
+      const first = new SqliteEscrowSessionStore(dbPath);
+      const appA = buildRouterWithStore(first, rpc);
+      const createRes = await request(appA).post('/api/escrow').send(createBody);
+      expect(createRes.status).toBe(201);
+      const orderId = createRes.body.orderId as string;
+      const sessionIdBefore = createRes.body.sessionId as string;
+      first.close();
+
+      // Instance B (same file) validates and confirms the deposit.
+      const second = new SqliteEscrowSessionStore(dbPath);
+      const appB = buildRouterWithStore(second, rpc);
+      rpc.simulateContract.mockResolvedValue({ result: makeHeldRecord() });
+      const depositRes = await request(appB)
+        .post(`/api/escrow/${orderId}/submit`)
+        .send({ signedDepositXdr: buildSignedDepositXdr(orderId) });
+      expect(depositRes.status).toBe(200);
+      expect(depositRes.body.status).toBe('deposited');
+      const deposited = await second.get(orderId);
+      expect(deposited?.status).toBe('deposited');
+      expect(deposited?.remainingAmount).toBe(AMOUNT);
+      expect(deposited?.payerUnlockLedger).toBe(
+        makeHeldRecord().deposited_at + makeHeldRecord().timeout_ledgers,
+      );
+      second.close();
+
+      // Instance C settles the same session and the persisted status advances.
+      const third = new SqliteEscrowSessionStore(dbPath);
+      const appC = buildRouterWithStore(third, rpc);
+      rpc.simulateContract.mockResolvedValue({
+        result: makeHeldRecord({ status: 'Released', remaining: 0n }),
+      });
+      const releaseRes = await request(appC)
+        .post(`/api/escrow/${orderId}/release/submit`)
+        .set('Authorization', `Bearer ${RELEASE_API_KEY}`)
+        .send({ signedReleaseXdr: buildSignedReleaseXdr(orderId) });
+      expect(releaseRes.status).toBe(200);
+      expect(releaseRes.body.status).toBe('fulfilled');
+
+      const persisted = await third.get(orderId);
+      expect(persisted?.status).toBe('fulfilled');
+      expect(persisted?.remainingAmount).toBe('0');
+      expect(persisted?.sessionId).toBe(sessionIdBefore);
+
+      // The session-id counter continues past persisted sessions after a
+      // restart — a new session never reuses sessionId 1.
+      const nextCreate = await request(appC).post('/api/escrow').send(createBody);
+      expect(nextCreate.status).toBe(201);
+      expect(BigInt(nextCreate.body.sessionId)).toBeGreaterThan(BigInt(sessionIdBefore));
+      third.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a sqlite-backed session unknown to the reopened store still returns 404', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-escrow-404-'));
+    const dbPath = path.join(dir, 'escrow.db');
+    try {
+      const store = new SqliteEscrowSessionStore(dbPath);
+      const app = buildRouterWithStore(store, createMockRpc());
+      const res = await request(app).get('/api/escrow/doesnotexist');
+      expect(res.status).toBe(404);
+      store.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
