@@ -12,6 +12,20 @@ checklist.
 
 ## [Unreleased]
 
+### 2025-07-15 — fix/release-api-key-env-wiring-132
+
+**Changes:**
+- `packages/server/src/escrow-router.ts` `createEscrowRouterFromEnv`: resolves the release key as `passedArg ?? process.env['RELEASE_API_KEY']`; explicit argument still takes precedence. The resolved key is passed to `createEscrowRouter` and used in the production warning check.
+- `packages/demo/src/app.ts`: removed `config.sessionsApiKey` as the second argument to `createEscrowRouterFromEnv`; the escrow router now reads `RELEASE_API_KEY` from the environment directly.
+- `packages/server/src/__tests__/escrow-router.test.ts`: added `createEscrowRouterFromEnv — RELEASE_API_KEY resolution` describe block with three tests: (1) `RELEASE_API_KEY` env var builds a router that accepts that bearer token and rejects `SESSIONS_API_KEY`; (2) an explicit arg takes precedence over the env var; (3) the production warning fires when both are absent.
+- `packages/demo/.env.example`: added a one-line note clarifying that `RELEASE_API_KEY` is read directly by the demo, not `SESSIONS_API_KEY`.
+- `docs/claims-audit.md`: added VERIFIED row for the new env-factory key-resolution tests.
+- `CHANGELOG.md`: this entry.
+
+**Why:** Issue #132 — the demo passed `SESSIONS_API_KEY` as the escrow router's `releaseApiKey`, so `RELEASE_API_KEY` was never read. An operator who set only `RELEASE_API_KEY` got unguarded release endpoints (outside production) or 503 (in production); one who set only `SESSIONS_API_KEY` unknowingly widened that dashboard credential to fund-moving endpoints.
+
+closes #132
+
 ### 2025-07-15 — fix/react-stale-callbacks-error-event-131
 
 **Changes:**
