@@ -273,6 +273,10 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | Unknown keys in `data-strings` are silently ignored | Issue #130 | `packages/widget/src/widget.js` `_resolveStrings()` | `unknown keys in data-strings are ignored — no error, defaults unchanged` | VERIFIED |
 | Invalid JSON in `data-strings` logs one `console.error` and falls back to defaults | Issue #130 | `packages/widget/src/widget.js` `_resolveStrings()` | `invalid JSON in data-strings logs one console.error and falls back to defaults` | VERIFIED |
 | Injected `<style>` contains a `prefers-reduced-motion: reduce` block disabling animation and transitions | Issue #130 | `packages/widget/src/widget.js` `STYLES` constant | `the injected <style> element text contains a prefers-reduced-motion block` | VERIFIED |
+| Re-rendered onPaid callback is the one invoked by later events (no stale closure) | `packages/react/src/index.tsx` useEffect ref-based callbacks | `StellarFlowCheckout` onPaidRef | `re-rendered onPaid callback is the one invoked by later events (no stale closure)` | VERIFIED |
+| stellarflow:error event reaches the onError prop with the widget's message detail | `packages/react/src/index.tsx` stellarflow:error listener | `StellarFlowCheckout` handleError | `stellarflow:error dispatched from the container reaches the onError prop` | VERIFIED |
+| Re-rendered onError callback is the one invoked by later events | `packages/react/src/index.tsx` useEffect ref-based callbacks | `StellarFlowCheckout` onErrorRef | `re-rendered onError callback is the one invoked by later events` | VERIFIED |
+| onError does not fire after unmount | `packages/react/src/index.tsx` cleanup in `useEffect` return | `StellarFlowCheckout` removeEventListener | `does not call onError after unmount` | VERIFIED |
 
 ---
 

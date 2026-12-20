@@ -39,6 +39,7 @@ React component that wraps the existing widget.
 | `label` | `string` | | — | Human-readable widget label |
 | `onPaid` | `(detail: PaidDetail) => void` | | — | Fires on `stellarflow:paid` |
 | `onReview` | `(detail: ReviewDetail) => void` | | — | Fires on `stellarflow:review` |
+| `onError` | `(detail: ErrorDetail) => void` | | — | Fires on `stellarflow:error` |
 
 **Design decisions:**
 
@@ -61,6 +62,8 @@ React component that wraps the existing widget.
 - [x] The widget's vanilla-JS behaviour and its existing tests are unchanged.
 - [x] Root `npm run lint`, `npm run typecheck`, and `npm test` all pass.
 - [x] Running the React suite alone (`cd packages/react && npm test`) passes.
+- [x] `onError(detail)` fires when a `stellarflow:error` event is dispatched from the container.
+- [x] Re-rendered callbacks are always the ones invoked by later events (no stale closure via refs).
 
 ### Files touched
 

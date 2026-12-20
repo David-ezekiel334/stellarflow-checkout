@@ -12,6 +12,19 @@ checklist.
 
 ## [Unreleased]
 
+### 2025-07-15 — fix/react-stale-callbacks-error-event-131
+
+**Changes:**
+- `packages/react/src/index.tsx`: fixed stale-closure bug — `onPaid`, `onReview`, and new `onError` callbacks are now stored in refs updated on every render; registered listeners read `ref.current`, so a re-rendered callback is always the one invoked without re-registering listeners. The misleading comment claiming refs were used has been replaced with an accurate description. Added optional `onError?: (detail: ErrorDetail) => void` prop forwarded from a `stellarflow:error` listener on the container, mirroring the paid/review wiring.
+- `packages/react/src/tests/react-wrapper.test.tsx`: added tests: re-render with a new `onPaid` and assert the second callback fires for a later event (not the first); dispatch `stellarflow:error` and assert `onError` receives the message detail; re-render `onError` and assert the latest fires; assert `onError` does not fire after unmount.
+- `docs/good-first-issues.md`: added `onError` row to the props table and acceptance criteria.
+- `docs/claims-audit.md`: added VERIFIED rows for the new tests.
+- `CHANGELOG.md`: this entry.
+
+**Why:** Issue #131 — the `useEffect` closed over the first render's `onPaid` and `onReview` props with an empty dependency array, so a parent re-rendering with a new callback kept invoking the stale one for the lifetime of the component. The `stellarflow:error` event (fired for checkout-creation failures, polling loss, and submission errors) had no wrapper prop at all.
+
+closes #131
+
 ### 2025-07-15 — feat/widget-theme-strings-motion-130
 
 **Changes:**

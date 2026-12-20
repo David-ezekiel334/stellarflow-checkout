@@ -174,4 +174,77 @@ describe('StellarFlowCheckout', () => {
     const selector2: string = initSpy.mock.calls[1][0];
     expect(selector1).not.toBe(selector2);
   });
+
+  it('re-rendered onPaid callback is the one invoked by later events (no stale closure)', () => {
+    const firstOnPaid = jest.fn();
+    const secondOnPaid = jest.fn();
+
+    const { container, rerender } = render(
+      <StellarFlowCheckout {...BASE_PROPS} onPaid={firstOnPaid} />,
+    );
+    const el = findContainer(container);
+
+    // Re-render with a different callback
+    rerender(<StellarFlowCheckout {...BASE_PROPS} onPaid={secondOnPaid} />);
+
+    // Dispatch the event AFTER the re-render — the second callback must fire
+    act(() => {
+      dispatch(el, 'stellarflow:paid', { orderId: 'after-rerender' });
+    });
+
+    expect(secondOnPaid).toHaveBeenCalledTimes(1);
+    expect(secondOnPaid).toHaveBeenCalledWith({ orderId: 'after-rerender' });
+    expect(firstOnPaid).not.toHaveBeenCalled();
+  });
+
+  it('stellarflow:error dispatched from the container reaches the onError prop', () => {
+    const onError = jest.fn();
+    const { container } = render(
+      <StellarFlowCheckout {...BASE_PROPS} onError={onError} />,
+    );
+    const el = findContainer(container);
+
+    act(() => {
+      dispatch(el, 'stellarflow:error', { message: 'checkout creation failed' });
+    });
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith({ message: 'checkout creation failed' });
+  });
+
+  it('re-rendered onError callback is the one invoked by later events', () => {
+    const firstOnError = jest.fn();
+    const secondOnError = jest.fn();
+
+    const { container, rerender } = render(
+      <StellarFlowCheckout {...BASE_PROPS} onError={firstOnError} />,
+    );
+    const el = findContainer(container);
+
+    rerender(<StellarFlowCheckout {...BASE_PROPS} onError={secondOnError} />);
+
+    act(() => {
+      dispatch(el, 'stellarflow:error', { message: 'later error' });
+    });
+
+    expect(secondOnError).toHaveBeenCalledTimes(1);
+    expect(secondOnError).toHaveBeenCalledWith({ message: 'later error' });
+    expect(firstOnError).not.toHaveBeenCalled();
+  });
+
+  it('does not call onError after unmount', () => {
+    const onError = jest.fn();
+    const { container, unmount } = render(
+      <StellarFlowCheckout {...BASE_PROPS} onError={onError} />,
+    );
+    const el = findContainer(container);
+
+    act(() => { unmount(); });
+
+    act(() => {
+      dispatch(el, 'stellarflow:error', { message: 'after unmount' });
+    });
+
+    expect(onError).not.toHaveBeenCalled();
+  });
 });
