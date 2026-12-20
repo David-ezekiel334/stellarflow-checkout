@@ -29,6 +29,111 @@ function makeSession(orderId: bigint, overrides: Partial<CheckoutSession> = {}):
   };
 }
 
+// ─── SqliteSessionStore — WAL mode ───────────────────────────────────────────
+
+describe('SqliteSessionStore — WAL mode', () => {
+  it('activates WAL journal_mode on a temp file database', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-wal-sess-'));
+    const dbPath = path.join(dir, 'sessions.db');
+    try {
+      const store = new SqliteSessionStore(dbPath);
+      const db = (store as unknown as { db: Database.Database }).db;
+      const row = db.pragma('journal_mode') as Array<{ journal_mode: string }>;
+      expect(row[0].journal_mode).toBe('wal');
+      store.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips WAL for :memory: (no error)', () => {
+    const store = new SqliteSessionStore(':memory:');
+    store.close();
+  });
+});
+
+// ─── SqliteSessionStore — listByStatus ───────────────────────────────────────
+
+describe('SqliteSessionStore — listByStatus', () => {
+  let store: SqliteSessionStore;
+
+  beforeEach(() => {
+    store = new SqliteSessionStore(':memory:');
+  });
+
+  afterEach(() => {
+    store.close();
+  });
+
+  it('returns only sessions matching the requested statuses', async () => {
+    await store.create(makeSession(1n, { status: 'pending' }));
+    await store.create(makeSession(2n, { status: 'paid' }));
+    await store.create(makeSession(3n, { status: 'pending' }));
+
+    const pending = await store.listByStatus(['pending']);
+    expect(pending).toHaveLength(2);
+    expect(pending.every((s) => s.status === 'pending')).toBe(true);
+  });
+
+  it('returns sessions ordered by orderId ascending', async () => {
+    await store.create(makeSession(3n, { status: 'pending' }));
+    await store.create(makeSession(1n, { status: 'pending' }));
+    await store.create(makeSession(2n, { status: 'pending' }));
+
+    const results = await store.listByStatus(['pending']);
+    expect(results.map((s) => s.orderId)).toEqual([1n, 2n, 3n]);
+  });
+
+  it('respects the limit option', async () => {
+    for (let i = 1n; i <= 5n; i++) {
+      await store.create(makeSession(i, { status: 'pending' }));
+    }
+    const page = await store.listByStatus(['pending'], { limit: 2 });
+    expect(page).toHaveLength(2);
+  });
+
+  it('respects the cursor option for pagination', async () => {
+    for (let i = 1n; i <= 5n; i++) {
+      await store.create(makeSession(i, { status: 'pending' }));
+    }
+    const page1 = await store.listByStatus(['pending'], { limit: 2 });
+    const cursor = page1[page1.length - 1].orderId;
+    const page2 = await store.listByStatus(['pending'], { limit: 2, cursor });
+    // cursor is exclusive — page2 should start after the last id on page1
+    expect(page2.every((s) => s.orderId > cursor)).toBe(true);
+    expect(page2).toHaveLength(2);
+
+    const page3 = await store.listByStatus(['pending'], { limit: 2, cursor: page2[page2.length - 1].orderId });
+    expect(page3).toHaveLength(1);
+  });
+
+  it('filters by expiredBefore', async () => {
+    const expiredAt = NOW - 1000;
+    const futureAt = NOW + 300_000;
+    await store.create(makeSession(1n, { status: 'pending', expiresAt: expiredAt }));
+    await store.create(makeSession(2n, { status: 'pending', expiresAt: futureAt }));
+
+    const expired = await store.listByStatus(['pending'], { expiredBefore: NOW });
+    expect(expired).toHaveLength(1);
+    expect(expired[0].orderId).toBe(1n);
+  });
+
+  it('returns empty array when no sessions match', async () => {
+    await store.create(makeSession(1n, { status: 'paid' }));
+    const results = await store.listByStatus(['pending']);
+    expect(results).toEqual([]);
+  });
+
+  it('accepts multiple statuses', async () => {
+    await store.create(makeSession(1n, { status: 'pending' }));
+    await store.create(makeSession(2n, { status: 'submitting' }));
+    await store.create(makeSession(3n, { status: 'paid' }));
+
+    const results = await store.listByStatus(['pending', 'submitting']);
+    expect(results).toHaveLength(2);
+  });
+});
+
 // ─── SqliteSessionStore ───────────────────────────────────────────────────────
 
 describe('SqliteSessionStore', () => {

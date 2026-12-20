@@ -220,10 +220,19 @@ diagnostics:
 
 ### GET /api/sessions
 
-List all sessions. Used by the merchant dashboard and demo UI.
+List sessions. Used by the merchant dashboard and demo UI. Supports filtering
+by status and cursor-based pagination.
 
 **Authentication:** `Authorization: Bearer <SESSIONS_API_KEY>` when
 `SESSIONS_API_KEY` is configured; open otherwise.
+
+**Query parameters:**
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `status` | `string` | (all) | Comma-separated list of statuses to include (e.g. `pending,submitting`). When omitted all statuses are returned. Invalid values return `400`. |
+| `limit` | `integer` | `100` | Maximum number of sessions to return. Must be between `1` and `500`. |
+| `cursor` | `string` | (first page) | Exclusive lower bound on `orderId`. Pass the `nextCursor` from a previous response to retrieve the next page. |
 
 **Response `200 OK`:**
 
@@ -237,11 +246,15 @@ List all sessions. Used by the merchant dashboard and demo UI.
 | `sessions[].amount` | `string` | Quoted crypto amount |
 | `sessions[].expiresAt` | `string` | ISO 8601 expiry timestamp |
 | `sessions[].network` | `string` | `"testnet"` or `"mainnet"` |
+| `nextCursor` | `string \| null` | The `orderId` of the last item on this page; pass as `cursor` to fetch the next page. `null` when this is the last page. |
 
 **Errors:**
 
 | Status | Condition |
 |--------|-----------|
+| `400` | An unrecognised `status` value was supplied |
+| `400` | `limit` is not an integer in `[1, 500]` |
+| `400` | `cursor` is not a valid integer order ID |
 | `401` | `SESSIONS_API_KEY` is set and the `Authorization` header is missing or wrong |
 | `500` | Internal server error |
 

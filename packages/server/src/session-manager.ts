@@ -54,6 +54,22 @@ export interface SessionStore {
     to: PaymentStatus,
   ): Promise<boolean>;
   list(): Promise<CheckoutSession[]>;
+  /**
+   * Return sessions whose status is in `statuses`, ordered by orderId
+   * ascending, with optional filters.
+   *
+   * @param statuses      Only sessions with these statuses are returned.
+   * @param opts.expiredBefore  When set, only sessions whose expiresAt is
+   *                      before this Unix-ms timestamp are included. Combined
+   *                      with `statuses` using AND.
+   * @param opts.limit    Maximum number of sessions to return (default 100).
+   * @param opts.cursor   Exclusive lower bound on orderId (for pagination).
+   *                      Pass the last returned orderId to get the next page.
+   */
+  listByStatus(
+    statuses: PaymentStatus[],
+    opts?: { expiredBefore?: number; limit?: number; cursor?: bigint },
+  ): Promise<CheckoutSession[]>;
 }
 
 export class InMemorySessionStore implements SessionStore {
@@ -93,6 +109,22 @@ export class InMemorySessionStore implements SessionStore {
 
   async list(): Promise<CheckoutSession[]> {
     return Array.from(this.sessions.values());
+  }
+
+  async listByStatus(
+    statuses: PaymentStatus[],
+    opts: { expiredBefore?: number; limit?: number; cursor?: bigint } = {},
+  ): Promise<CheckoutSession[]> {
+    const { expiredBefore, limit = 100, cursor } = opts;
+    const set = new Set(statuses);
+    let results = Array.from(this.sessions.values()).filter((s) => {
+      if (!set.has(s.status)) return false;
+      if (expiredBefore !== undefined && s.expiresAt >= expiredBefore) return false;
+      if (cursor !== undefined && s.orderId <= cursor) return false;
+      return true;
+    });
+    results.sort((a, b) => (a.orderId < b.orderId ? -1 : a.orderId > b.orderId ? 1 : 0));
+    return results.slice(0, limit);
   }
 
   clear(): void {
@@ -167,6 +199,18 @@ export class SessionManager {
 
   async listSessions(): Promise<CheckoutSession[]> {
     return this.store.list();
+  }
+
+  /**
+   * Return sessions filtered by status, with optional expiredBefore, cursor
+   * and limit. Delegates to the store's listByStatus for efficient indexed
+   * lookups.
+   */
+  async listSessionsByStatus(
+    statuses: PaymentStatus[],
+    opts?: { expiredBefore?: number; limit?: number; cursor?: bigint },
+  ): Promise<CheckoutSession[]> {
+    return this.store.listByStatus(statuses, opts);
   }
 
   /**

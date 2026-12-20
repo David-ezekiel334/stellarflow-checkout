@@ -27,6 +27,20 @@ import { generateOrderId, type EscrowCheckoutSession, type EscrowSessionStatus }
 import type { IdempotencyStore } from '@stellarflow/core';
 import type { CheckoutSession, PaymentStatus, Asset, StellarNetwork } from '@stellarflow/core';
 
+// ─── WAL helper ───────────────────────────────────────────────────────────────
+
+/**
+ * Apply WAL journal mode and recommended pragmas to a file database.
+ * Skipped for ':memory:' because SQLite does not support WAL on in-memory
+ * databases.
+ */
+function applyWalPragmas(db: Database.Database, dbPath: string): void {
+  if (dbPath === ':memory:') return;
+  db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = NORMAL');
+  db.pragma('busy_timeout = 5000');
+}
+
 // ─── SqliteSessionStore ───────────────────────────────────────────────────────
 
 /**
@@ -56,6 +70,7 @@ export class SqliteSessionStore implements SessionStore {
 
   constructor(dbPath: string) {
     this.db = new Database(dbPath);
+    applyWalPragmas(this.db, dbPath);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
         order_id    TEXT PRIMARY KEY,
@@ -69,6 +84,10 @@ export class SqliteSessionStore implements SessionStore {
         network     TEXT NOT NULL,
         session_token TEXT
       )
+    `);
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_sessions_status_expires
+        ON sessions(status, expires_at)
     `);
     this.migrateSessionTokenColumn();
     // Seed the in-process counter from the highest stored order_id so that a
@@ -144,6 +163,30 @@ export class SqliteSessionStore implements SessionStore {
 
   async list(): Promise<CheckoutSession[]> {
     const rows = this.db.prepare('SELECT * FROM sessions').all() as Record<string, unknown>[];
+    return rows.map(rowToSession);
+  }
+
+  async listByStatus(
+    statuses: PaymentStatus[],
+    opts: { expiredBefore?: number; limit?: number; cursor?: bigint } = {},
+  ): Promise<CheckoutSession[]> {
+    if (statuses.length === 0) return [];
+    const { expiredBefore, limit = 100, cursor } = opts;
+    const placeholders = statuses.map(() => '?').join(', ');
+    const params: unknown[] = [...statuses];
+    let sql = `SELECT * FROM sessions WHERE status IN (${placeholders})`;
+    if (expiredBefore !== undefined) {
+      sql += ' AND expires_at < ?';
+      params.push(expiredBefore);
+    }
+    if (cursor !== undefined) {
+      sql += ' AND CAST(order_id AS INTEGER) > ?';
+      params.push(cursor.toString());
+    }
+    sql += ' ORDER BY CAST(order_id AS INTEGER) ASC';
+    sql += ' LIMIT ?';
+    params.push(limit);
+    const rows = this.db.prepare(sql).all(...params) as Record<string, unknown>[];
     return rows.map(rowToSession);
   }
 

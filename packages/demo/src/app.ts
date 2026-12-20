@@ -280,15 +280,19 @@ export function buildDemoApp(config: DemoConfig, deps: DemoAppDeps = {}): DemoAp
   // ─── Session expiry sweep ───────────────────────────────────────────────────
 
   const sweepInterval = setInterval(async () => {
-    const sessions = await sessionManager.listSessions();
     const now = Date.now();
-    for (const s of sessions) {
-      if ((s.status === 'pending' || s.status === 'submitting') && now > s.expiresAt) {
-        // markExpired uses transitionStatus internally, so the quote.expired
-        // webhook fires exactly once even when both the sweep and a concurrent
-        // GET call race on the same session.
-        await sessionManager.markExpired(s.orderId);
-      }
+    // Only fetch sessions that are still expirable (pending or submitting) and
+    // whose quote window has already closed. The status index makes this query
+    // cheap even when the table has many paid/expired rows.
+    const expirable = await sessionManager.listSessionsByStatus(
+      ['pending', 'submitting'],
+      { expiredBefore: now },
+    );
+    for (const s of expirable) {
+      // markExpired uses transitionStatus internally, so the quote.expired
+      // webhook fires exactly once even when both the sweep and a concurrent
+      // GET call race on the same session.
+      await sessionManager.markExpired(s.orderId);
     }
   }, config.sessionSweepIntervalMs);
 

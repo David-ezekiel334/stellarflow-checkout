@@ -33,6 +33,7 @@ import {
   QuoteService,
   type Asset,
   type StellarNetwork,
+  type PaymentStatus,
   USDC_ISSUERS,
   HORIZON_URLS,
   NETWORK_PASSPHRASES,
@@ -470,9 +471,74 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
       }
     }
     try {
-      const sessions = await sessionManager.listSessions();
+      // ── Query parameter parsing ────────────────────────────────────────────
+      const rawStatus = _req.query['status'];
+      const rawLimit  = _req.query['limit'];
+      const rawCursor = _req.query['cursor'];
+
+      const VALID_STATUSES: PaymentStatus[] = [
+        'pending', 'submitting', 'paid', 'expired',
+        'underpayment', 'wrong_asset', 'review_required', 'overpaid',
+      ];
+
+      // status — comma-separated or repeated query param
+      let statuses: PaymentStatus[] | undefined;
+      if (rawStatus !== undefined) {
+        const requested = (Array.isArray(rawStatus) ? rawStatus : [rawStatus])
+          .flatMap((s) => (typeof s === 'string' ? s.split(',') : []))
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const invalid = requested.filter((s) => !VALID_STATUSES.includes(s as PaymentStatus));
+        if (invalid.length > 0) {
+          sendApiError(res, 400, `Invalid status value(s): ${invalid.join(', ')}`);
+          return;
+        }
+        statuses = requested as PaymentStatus[];
+      }
+
+      // limit — default 100, max 500
+      const DEFAULT_LIMIT = 100;
+      const MAX_LIMIT = 500;
+      let limit = DEFAULT_LIMIT;
+      if (rawLimit !== undefined) {
+        const parsed = parseInt(String(rawLimit), 10);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_LIMIT) {
+          sendApiError(res, 400, `limit must be an integer between 1 and ${MAX_LIMIT}`);
+          return;
+        }
+        limit = parsed;
+      }
+
+      // cursor — orderId of the last item on the previous page
+      let cursor: bigint | undefined;
+      if (rawCursor !== undefined) {
+        try {
+          cursor = BigInt(String(rawCursor));
+        } catch {
+          sendApiError(res, 400, 'cursor must be a valid integer order ID');
+          return;
+        }
+      }
+
+      // ── Fetch ──────────────────────────────────────────────────────────────
+      let sessions;
+      if (statuses !== undefined) {
+        // Use the indexed listByStatus path when a status filter is provided
+        sessions = await sessionManager.listSessionsByStatus(statuses, { limit: limit + 1, cursor });
+      } else {
+        // No status filter — use the full list (always first page style)
+        // We pass limit+1 to detect whether there is a next page
+        const all = await sessionManager.listSessionsByStatus(VALID_STATUSES, { limit: limit + 1, cursor });
+        sessions = all;
+      }
+
+      // Determine next cursor
+      const hasMore = sessions.length > limit;
+      const page = hasMore ? sessions.slice(0, limit) : sessions;
+      const nextCursor = hasMore ? page[page.length - 1].orderId.toString() : null;
+
       res.json({
-        sessions: sessions.map((s) => ({
+        sessions: page.map((s) => ({
           orderId: s.orderId.toString(),
           label: s.label,
           status: s.status,
@@ -481,6 +547,7 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
           expiresAt: new Date(s.expiresAt).toISOString(),
           network: s.network,
         })),
+        nextCursor,
       });
     } catch (err) {
       console.error('[checkout] GET /sessions error:', err);
