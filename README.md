@@ -447,6 +447,16 @@ document.addEventListener('stellarflow:paid', (e) => {
 document.addEventListener('stellarflow:review', (e) => {
   // e.detail.orderId, e.detail.status — flag for manual review
 });
+
+document.addEventListener('stellarflow:error', (e) => {
+  // e.detail.message — checkout creation failure, polling loss, or submission error
+  console.error('StellarFlow checkout error:', e.detail.message);
+});
+
+document.addEventListener('stellarflow:expired', (e) => {
+  // e.detail.orderId — the quote lapsed; release reserved stock or dismiss pending UI
+  releaseReservedStock(e.detail.orderId);
+});
 ```
 
 Two notes for self-hosting deployments. Set `ORIGIN_DOMAIN` in

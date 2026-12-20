@@ -12,6 +12,19 @@ checklist.
 
 ## [Unreleased]
 
+### 2025-07-15 — fix/widget-expiry-event-129
+
+**Changes:**
+- `packages/widget/src/widget.js`: the `case 'expired':` branch in `applyStatus()` now dispatches `stellarflow:expired` with `{ bubbles: true, detail: { orderId } }` from the container, mirroring the shape of `stellarflow:paid`. The file header comment's event list is updated to include the new event.
+- `packages/widget/src/__tests__/widget.test.js`: added two tests in the `stellarflow:expired event` suite — a fake `{ status: 'expired' }` poll response dispatches exactly one event carrying the `orderId`; a second tick after expiry dispatches no further events (polling has stopped).
+- `README.md`: "Embed the widget" event-listener snippet updated to include `stellarflow:expired`.
+- `docs/claims-audit.md`: added VERIFIED rows for the new tests.
+- `CHANGELOG.md`: this entry.
+
+**Why:** Issue #129 — a storefront embedding the widget had no programmatic signal when a quote lapsed, preventing retry buttons, stock release, or pending-order UI dismissal.
+
+closes #129
+
 ### 2025-07-15 — fix/escrow-refund-bounds-error-codes-128
 
 **Changes:**

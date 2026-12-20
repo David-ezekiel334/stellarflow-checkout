@@ -782,3 +782,108 @@ describe('startPolling failure budget', () => {
     expect(errorEvents).toHaveLength(1);
   });
 });
+
+// ─── Issue #129: stellarflow:expired event ────────────────────────────────────
+
+describe('stellarflow:expired event (issue #129)', () => {
+  let activeWidget;
+
+  afterEach(() => {
+    if (activeWidget) activeWidget.closeModal();
+    activeWidget = null;
+    jest.useRealTimers();
+    document.body.innerHTML = '';
+    document.head.innerHTML = '';
+  });
+
+  async function flushMicrotasks() {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  }
+
+  it('an expired poll response dispatches exactly one stellarflow:expired event carrying the orderId', async () => {
+    jest.useFakeTimers();
+    const orderId = 'order-expiry-1';
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+    });
+    widget.render();
+    activeWidget = widget;
+    const session = makeSession(orderId);
+
+    global.fetch = jest.fn((url, opts = {}) => {
+      const method = (opts.method || 'GET').toUpperCase();
+      if (method === 'GET' && url.endsWith('/api/network')) {
+        return Promise.resolve(jsonResponse(NETWORK_INFO));
+      }
+      if (method === 'POST' && url.endsWith('/api/checkout')) {
+        return Promise.resolve(jsonResponse(session));
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${method} ${url}`));
+    });
+
+    await widget.open();
+
+    const expiredEvents = [];
+    el.addEventListener('stellarflow:expired', (e) => expiredEvents.push(e.detail));
+
+    // Switch polling to return expired status
+    global.fetch = jest.fn().mockResolvedValue(jsonResponse({ status: 'expired' }));
+
+    jest.advanceTimersByTime(3000);
+    await flushMicrotasks();
+
+    expect(expiredEvents).toHaveLength(1);
+    expect(expiredEvents[0].orderId).toBe(orderId);
+  });
+
+  it('polling stops after the expired status is received; no further events fire', async () => {
+    jest.useFakeTimers();
+    const orderId = 'order-expiry-2';
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+    });
+    widget.render();
+    activeWidget = widget;
+    const session = makeSession(orderId);
+
+    global.fetch = jest.fn((url, opts = {}) => {
+      const method = (opts.method || 'GET').toUpperCase();
+      if (method === 'GET' && url.endsWith('/api/network')) {
+        return Promise.resolve(jsonResponse(NETWORK_INFO));
+      }
+      if (method === 'POST' && url.endsWith('/api/checkout')) {
+        return Promise.resolve(jsonResponse(session));
+      }
+      return Promise.reject(new Error(`unexpected fetch: ${method} ${url}`));
+    });
+
+    await widget.open();
+
+    const expiredEvents = [];
+    el.addEventListener('stellarflow:expired', (e) => expiredEvents.push(e.detail));
+
+    global.fetch = jest.fn().mockResolvedValue(jsonResponse({ status: 'expired' }));
+
+    jest.advanceTimersByTime(3000);
+    await flushMicrotasks();
+
+    // Polling should have stopped
+    expect(widget.pollInterval).toBeNull();
+
+    // Additional ticks must not fire additional events
+    jest.advanceTimersByTime(3000);
+    await flushMicrotasks();
+    jest.advanceTimersByTime(3000);
+    await flushMicrotasks();
+
+    expect(expiredEvents).toHaveLength(1);
+  });
+});

@@ -38,6 +38,7 @@
  *   stellarflow:paid     — { detail: { orderId } }
  *   stellarflow:review   — { detail: { orderId, status } }
  *   stellarflow:error    — { detail: { message } }
+ *   stellarflow:expired  — { detail: { orderId } }
  */
 
 import { StellarWalletsKit } from '@creit.tech/stellar-wallets-kit/sdk';
@@ -698,6 +699,9 @@ class StellarFlowWidget {
         this.setStatus(statusEl, 'expired', '⏰ Quote expired. Please start over for a fresh price.');
         this.stopPolling();
         this.stopExpiryCountdown();
+        this.container.dispatchEvent(new CustomEvent('stellarflow:expired', {
+          bubbles: true, detail: { orderId },
+        }));
         break;
 
       default:

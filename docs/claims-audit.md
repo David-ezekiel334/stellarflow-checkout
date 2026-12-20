@@ -266,6 +266,8 @@ The test-name column uses backticks for every name that `scripts/check_claims.sh
 | negative release amount fails with `InvalidAmount` before any transfer | Issue #128 | `contracts/escrow/src/lib.rs` `release()` amount guard | `test_release_negative_amount_rejected` | VERIFIED |
 | negative refund amount fails with `InvalidAmount` before any transfer | Issue #128 | `contracts/escrow/src/lib.rs` `refund()` amount guard | `test_refund_negative_amount_rejected` | VERIFIED |
 | refund of exactly the remaining balance settles terminally (status `Refunded`, remaining `0`) | Issue #128 | `contracts/escrow/src/lib.rs` `refund()` | `test_refund_exact_remaining_settles_terminally` | VERIFIED |
+| expired poll response dispatches exactly one `stellarflow:expired` event carrying the `orderId` | Issue #129 | `packages/widget/src/widget.js` `applyStatus()` case `'expired'` | `an expired poll response dispatches exactly one stellarflow:expired event carrying the orderId` | VERIFIED |
+| polling stops after the expired status is received; no further events fire | Issue #129 | `packages/widget/src/widget.js` `stopPolling()` in expired branch | `polling stops after the expired status is received; no further events fire` | VERIFIED |
 
 ---
 
