@@ -12,20 +12,19 @@ checklist.
 
 ## [Unreleased]
 
-### 2026-12-27 — fix/demo-horizon-listener-session-store-158
+### 2026-12-27 — ci/dependabot-config-136
 
 **Changes:**
-- `packages/demo/src/app.ts`: `DemoApp` return type extended with `sessionManager: SessionManager` and `paymentProcessor: PaymentProcessor`. `buildDemoApp` now includes both in the returned object so callers share the single wired instances rather than constructing their own. The `void paymentProcessor` placeholder comment is removed.
-- `packages/demo/src/server.ts`: rewired to use the `paymentProcessor` returned by `buildDemoApp` for the Horizon listener callback. The duplicate construction of `InMemorySessionStore` / `SqliteSessionStore` / `SqliteIdempotencyStore` / `SessionManager` / `PaymentProcessor` in `server.ts` is removed entirely. The misleading comment "we need a fresh one here because buildDemoApp does not expose its internal instances" is gone. `shutdown()` now calls only `cleanup()` (which handles store closure) and `listener.stop()` — no extra SQLite close calls.
-- `packages/demo/src/__tests__/app.test.ts`: added `describe('buildDemoApp single-instance session wiring')` with three tests: (1) POST /api/checkout → paymentProcessor.process → GET reports paid (InMemorySessionStore), (2) same with SESSION_STORE=sqlite and :memory: path, (3) a registered webhook handler fires exactly once with payment.confirmed.
+- `.github/dependabot.yml` (new): Dependabot configuration with four ecosystem entries. npm at the repository root (weekly on Monday, minor/patch updates grouped into one proposal per week, major proposals individual). Cargo at `contracts/escrow` (weekly, `soroban-sdk` and `ed25519-dalek` excluded from major-version proposals). GitHub Actions at the root (weekly). No Docker or pip entries — no Dockerfile or Python files exist.
+- `CONTRIBUTING.md`: added "Automated dependency updates" section under the Workflow heading documenting the three ecosystems, the exclusion rationale for the Cargo pins, and the merge expectations (CI must pass, lockfile must be committed, CHANGELOG entry required).
 
-**Why:** Issue #158 — `server.ts` constructed its own `InMemorySessionStore` / `SessionManager` / `PaymentProcessor` independently of the ones `buildDemoApp` created. With the default in-memory store the listener's store was always empty, so every on-chain payment was silently dropped; with SQLite the listener wrote to the shared file but `SessionManager`'s registered webhook handlers never fired for listener-driven payments.
+**Why:** Issue #136 — the repository had no dependency-update configuration. All npm packages use caret ranges, the contract crate commits its lockfile, and two workflow files pin action tags, but nothing proposed updates proactively. Drift is only noticed when something breaks.
 
-**Tests:** `npm run lint`, `npm run typecheck`, `npm test -- --testPathPattern='packages/demo'` — 12 passed, 0 failed. Full suite baseline unchanged (pre-existing 3 failures in `horizon-listener-integration.test.ts` are on `main`).
+**Tests:** `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run verify:sri`, `bash scripts/check_claims.sh` all pass. No proposals are opened by this change itself; Dependabot will open proposals on its first scheduled run after the file merges.
 
-**Limits:** The fix ensures one store and one `PaymentProcessor` per process. The underlying Horizon listener connection and cursor persistence are unchanged. The SQLite `:memory:` path used in tests does not persist across process restarts, which is expected test behaviour.
+**Limits:** This configures proposals only — it does not apply any update, migrate ranges to exact pins, or add any scheduled CI job. The Docker ecosystem is intentionally absent.
 
-closes #158
+closes #136
 
 ### 2025-07-15 — docs/readme-architecture-fixes-133
 
