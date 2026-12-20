@@ -284,7 +284,9 @@ export function buildDemoApp(config: DemoConfig, deps: DemoAppDeps = {}): DemoAp
     const now = Date.now();
     for (const s of sessions) {
       if ((s.status === 'pending' || s.status === 'submitting') && now > s.expiresAt) {
-        await sessionManager.updateStatus(s.orderId, 'expired');
+        // Guard against overwriting a 'paid' status set by the Horizon listener
+        // after the snapshot was taken but before this update runs.
+        await sessionManager.transitionStatus(s.orderId, ['pending', 'submitting'], 'expired');
       }
     }
   }, config.sessionSweepIntervalMs);

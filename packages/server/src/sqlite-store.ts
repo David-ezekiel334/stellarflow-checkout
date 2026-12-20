@@ -126,6 +126,22 @@ export class SqliteSessionStore implements SessionStore {
     this.db.prepare('UPDATE sessions SET status = ? WHERE order_id = ?').run(status, orderId.toString());
   }
 
+  async transitionStatus(
+    orderId: bigint,
+    expectedFrom: PaymentStatus[],
+    to: PaymentStatus,
+  ): Promise<boolean> {
+    if (expectedFrom.length === 0) return false;
+    // Build parameterised IN clause: UPDATE … WHERE order_id = ? AND status IN (?,?,…)
+    const placeholders = expectedFrom.map(() => '?').join(', ');
+    const result = this.db
+      .prepare(
+        `UPDATE sessions SET status = ? WHERE order_id = ? AND status IN (${placeholders})`,
+      )
+      .run(to, orderId.toString(), ...expectedFrom) as { changes: number };
+    return result.changes > 0;
+  }
+
   async list(): Promise<CheckoutSession[]> {
     const rows = this.db.prepare('SELECT * FROM sessions').all() as Record<string, unknown>[];
     return rows.map(rowToSession);

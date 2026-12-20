@@ -404,11 +404,19 @@ describe('Horizon payment pipeline — flagged payments', () => {
     // First event — marks session paid
     await streamFactory.current.triggerMessage(record);
     expect((await manager.getSession(session.orderId))!.status).toBe('paid');
+    expect(webhookEvents).toHaveLength(1);
+    expect(webhookEvents[0].type).toBe('payment.confirmed');
 
-    // Second event with a different txHash — session is already paid, should be ignored
+    // Second event with a different txHash — the session is already paid, so
+    // the status must stay 'paid' (no re-processing, no second confirmation)
+    // while the additional payment is still surfaced once as
+    // payment.review_required, matching PaymentProcessor's behaviour for
+    // already-terminal sessions (issue #159).
     await streamFactory.current.triggerMessage({ ...record, transaction_hash: 'new-hash' });
 
-    expect(webhookEvents).toHaveLength(1); // only the first confirmation
+    expect((await manager.getSession(session.orderId))!.status).toBe('paid');
+    expect(webhookEvents).toHaveLength(2);
+    expect(webhookEvents[1].type).toBe('payment.review_required');
     listener.stop();
   });
 });

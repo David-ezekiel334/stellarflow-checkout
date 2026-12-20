@@ -186,11 +186,13 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
       // NOTE: status may change as a side effect of this GET call.
       // Transition both pending and submitting sessions to expired once their
       // quote window has closed, so clients get a definitive terminal state.
+      // transitionStatus guards against overwriting a newer terminal status
+      // (e.g. 'paid') set by the Horizon listener between the get() and here.
       if (
         (session.status === 'pending' || session.status === 'submitting') &&
         Date.now() > session.expiresAt
       ) {
-        await sessionManager.updateStatus(orderIdBig, 'expired');
+        await sessionManager.transitionStatus(orderIdBig, ['pending', 'submitting'], 'expired');
         session = { ...session, status: 'expired' };
       }
 
@@ -418,8 +420,11 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
       try {
         submitResult = await horizonServer.submitTransaction(tx);
       } catch (horizonErr) {
-        // Submission failed — roll back to pending so the customer can retry.
-        await sessionManager.updateStatus(orderIdBig, 'pending');
+        // Submission failed — roll back to pending only if the session is still
+        // 'submitting'. If the Horizon listener already marked it 'paid' while
+        // this call was in flight (e.g. the tx was accepted but the response
+        // timed out), transitionStatus returns false and the paid status is kept.
+        await sessionManager.transitionStatus(orderIdBig, ['submitting'], 'pending');
         throw horizonErr;
       }
 
