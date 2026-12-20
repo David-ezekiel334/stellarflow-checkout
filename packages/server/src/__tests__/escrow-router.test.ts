@@ -2028,6 +2028,78 @@ describe('Error mapping', () => {
 
 // ─── New contract error codes (8, 9, 10) map to 400 ──────────────────────────
 
+describe('POST /api/escrow - merchant/token allow-lists', () => {
+  it('allows a merchant and token that are in the configured allow-lists', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({
+      allowedMerchantAddresses: [MERCHANT],
+      allowedTokenContractIds: [TOKEN_ID],
+    }, rpc);
+
+    const res = await request(app).post('/api/escrow').send({
+      payerAddress: PAYER, merchantAddress: MERCHANT,
+      tokenContractId: TOKEN_ID, amount: AMOUNT,
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.body.status).toBe('pending');
+    expect(rpc.buildUnsignedContractTx).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a merchant not in the allow-list with 403 MERCHANT_NOT_ALLOWED and does not create a session', async () => {
+    const rpc = createMockRpc();
+    const { app, store } = makeApp({
+      allowedMerchantAddresses: [WRONG_MERCHANT], // MERCHANT not allowed
+      allowedTokenContractIds: [TOKEN_ID],
+    }, rpc);
+
+    const res = await request(app).post('/api/escrow').send({
+      payerAddress: PAYER, merchantAddress: MERCHANT,
+      tokenContractId: TOKEN_ID, amount: AMOUNT,
+    });
+
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('MERCHANT_NOT_ALLOWED');
+    expect(res.body.error).toMatch(/merchantAddress/i);
+    expect(rpc.buildUnsignedContractTx).not.toHaveBeenCalled();
+    // prove no session was created
+    expect((store as any).sessions?.size ?? 0).toBe(0);
+  });
+
+  it('rejects a token not in the allow-list with 403 TOKEN_NOT_ALLOWED and does not create a session', async () => {
+    const rpc = createMockRpc();
+    const { app, store } = makeApp({
+      allowedMerchantAddresses: [MERCHANT],
+      allowedTokenContractIds: [WRONG_TOKEN], // TOKEN_ID not allowed
+    }, rpc);
+
+    const res = await request(app).post('/api/escrow').send({
+      payerAddress: PAYER, merchantAddress: MERCHANT,
+      tokenContractId: TOKEN_ID, amount: AMOUNT,
+    });
+
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('TOKEN_NOT_ALLOWED');
+    expect(res.body.error).toMatch(/tokenContractId/i);
+    expect(rpc.buildUnsignedContractTx).not.toHaveBeenCalled();
+    // prove no session was created
+    expect((store as any).sessions?.size ?? 0).toBe(0);
+  });
+
+  it('preserves backward-compatible behaviour when no allow-lists are configured', async () => {
+    const rpc = createMockRpc();
+    const { app } = makeApp({}, rpc); // no allow-lists
+
+    const res = await request(app).post('/api/escrow').send({
+      payerAddress: PAYER, merchantAddress: MERCHANT,
+      tokenContractId: TOKEN_ID, amount: AMOUNT,
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.body.status).toBe('pending');
+  });
+});
+
 describe('New contract error codes (8, 9, 10) map to 400', () => {
   it('EscrowClientError(InvalidAmount) from buildUnsignedContractTx → 400', async () => {
     const rpc = createMockRpc({
