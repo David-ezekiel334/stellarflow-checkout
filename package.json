@@ -4,7 +4,7 @@
   "private": true,
   "description": "Open-source, non-custodial Web3 payment widget for the Stellar network",
   "workspaces": [
-    "packages/*" 
+    "packages/*"
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
@@ -12,6 +12,8 @@
     "typecheck": "tsc --build",
     "test": "jest --passWithNoTests",
     "test:coverage": "jest --coverage --passWithNoTests",
+    "audit:prod": "node scripts/audit_prod_deps.mjs",
+    "audit:contracts": "cargo audit --file contracts/escrow/Cargo.lock --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620",
     "test:contracts": "cargo test --manifest-path contracts/escrow/Cargo.toml",
     "verify:sri": "node scripts/verify_widget_sri.js",
     "check:pack": "bash scripts/check_pack_contents.sh",
@@ -34,5 +36,13 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/joshuaodoh122-hub/stellarflow-checkout.git"
+  },
+  "overrides": {
+    "axios": "^1.22.0",
+    "body-parser": "~1.20.9",
+    "follow-redirects": "^1.16.3",
+    "proxy-addr": "^2.0.8",
+    "qs": "^6.17.2",
+    "ws": "^8.23.4"
   }
 }
