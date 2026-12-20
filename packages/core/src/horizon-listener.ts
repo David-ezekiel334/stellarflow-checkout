@@ -162,6 +162,26 @@ export interface HorizonListenerOptions {
    * Pass a FileCursorStore (or your own implementation) to survive restarts.
    */
   cursorStore?: CursorStore;
+  /**
+   * Maximum number of retry attempts for the per-event transaction fetch
+   * (the network call that retrieves memo, memo_type, and created_at from
+   * the transaction record). Defaults to 3.
+   *
+   * On every attempt after the first, the listener waits
+   * `txFetchRetryDelayMs` milliseconds before retrying. If all attempts
+   * fail the listener reports through `onError` with the tx hash included
+   * in the error message and does NOT emit a memo-less event — a transient
+   * Horizon error therefore cannot silently drop a real payment.
+   *
+   * A payment whose transaction genuinely carries no memo is still emitted
+   * normally with `memo: { type: 'none' }`.
+   */
+  txFetchRetries?: number;
+  /**
+   * Delay in milliseconds between transaction-fetch retry attempts.
+   * Defaults to 250.
+   */
+  txFetchRetryDelayMs?: number;
 }
 
 // ─── Operation type strings ───────────────────────────────────────────────────
@@ -370,6 +390,11 @@ export class HorizonPaymentListener {
   private running = false;
   /** Tracks unknown operation types that have already been warned about. */
   private readonly warnedTypes = new Set<string>();
+  /**
+   * Promise queue that serialises event handling so two events whose handlers
+   * run concurrently cannot save cursors out of order (#160).
+   */
+  private handlerQueue: Promise<void> = Promise.resolve();
 
   constructor(merchantAddress: string, opts: HorizonListenerOptions) {
     this.merchantAddress = merchantAddress;
@@ -379,6 +404,8 @@ export class HorizonPaymentListener {
       reconnectBaseMs: opts.reconnectBaseMs ?? 1000,
       reconnectMaxMs: opts.reconnectMaxMs ?? 30_000,
       cursorStore: opts.cursorStore ?? new InMemoryCursorStore(),
+      txFetchRetries: opts.txFetchRetries ?? 3,
+      txFetchRetryDelayMs: opts.txFetchRetryDelayMs ?? 250,
     };
     this.server = new Horizon.Server(HORIZON_URLS[opts.network]);
   }
@@ -412,6 +439,48 @@ export class HorizonPaymentListener {
     }
   }
 
+  /**
+   * Fetch the transaction record for `record` up to `maxAttempts` times with
+   * a fixed delay between attempts.
+   *
+   * - Returns the tx fields on success.
+   * - Returns null when the record has no `.transaction` function (the event
+   *   genuinely carries no tx reference — emit with `memo: { type: 'none' }`).
+   * - Throws after all attempts are exhausted so the caller can report through
+   *   onError and skip emitting a memo-less payment event.
+   */
+  private async fetchTxWithRetry(record: unknown): Promise<{
+    memo_type?: string;
+    memo?: string;
+    created_at?: string;
+  } | null> {
+    const txFn = (record as {
+      transaction?: () => Promise<{ memo_type?: string; memo?: string; created_at?: string }>
+    }).transaction;
+
+    // No transaction function on this record — the event carries no tx reference.
+    // Callers should still emit the event with memo: { type: 'none' }.
+    if (!txFn) return null;
+
+    const maxAttempts = this.opts.txFetchRetries;
+    let lastErr: unknown;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await txFn();
+      } catch (err) {
+        lastErr = err;
+        if (attempt < maxAttempts) {
+          await new Promise<void>((resolve) =>
+            setTimeout(resolve, this.opts.txFetchRetryDelayMs),
+          );
+        }
+      }
+    }
+
+    throw lastErr;
+  }
+
   private subscribe(
     startCursor: string,
     onPayment: PaymentEventHandler,
@@ -429,55 +498,22 @@ export class HorizonPaymentListener {
       .forAccount(this.merchantAddress)
       .cursor(cursor)
       .stream({
-        onmessage: async (record: unknown) => {
-          const rec = record as { paging_token?: string };
-          if (rec.paging_token) {
-            cursor = rec.paging_token;
-            // Persist the cursor so a restart resumes from this position.
-            // We fire-and-forget but catch so a store error never crashes the handler.
-            this.opts.cursorStore.save(cursor).catch((err: unknown) => {
-              console.error('[horizon-listener] cursor save error:', err);
-            });
-          }
-
-          // Fetch transaction details to get memo
-          let memoType: string | undefined;
-          let memoValue: string | undefined;
-          let createdAt: string | undefined;
-
-          try {
-            const txFn = (record as {
-              transaction?: () => Promise<{ memo_type?: string; memo?: string; created_at?: string }>
-            }).transaction;
-            if (txFn) {
-              const tx = await txFn();
-              memoType = tx.memo_type;
-              memoValue = tx.memo;
-              createdAt = tx.created_at;
-            }
-          } catch {
-            // Memo fetch failure is non-fatal
-          }
-
-          const event = parseHorizonRecord(
-            record as Horizon.ServerApi.OperationRecord,
-            memoType,
-            memoValue,
-            createdAt,
-            this.merchantAddress,
-          );
-          if (event) {
-            try {
-              await Promise.resolve(onPayment(event));
-            } catch (err) {
-              const error = err instanceof Error ? err : new Error(String(err));
-              if (onError) {
-                onError(error);
-              } else {
-                console.error('[horizon-listener] payment callback threw:', error);
+        onmessage: (record: unknown): Promise<void> => {
+          // Enqueue this event so handlers run sequentially in arrival order
+          // and cursors are always saved in the correct order (#160).
+          // Return the tail of the queue so callers that await onmessage() (e.g.
+          // tests) can wait for the full handler chain to complete.
+          const tail = this.handlerQueue.then(() =>
+            this.handleRecord(record, onPayment, onError).then((pagingToken) => {
+              if (pagingToken) {
+                cursor = pagingToken;
+                // Reset reconnect backoff after the first successful message (#162).
+                retryCount = 0;
               }
-            }
-          }
+            }),
+          );
+          this.handlerQueue = tail;
+          return tail;
         },
         onerror: (err: unknown) => {
           if (!this.running) return;
@@ -493,14 +529,124 @@ export class HorizonPaymentListener {
           this.opts.cursorStore.load()
             .then((saved) => {
               const resumeCursor = saved ?? this.opts.cursor;
+              // Close the old stream before opening a new one (#162).
+              const prevStop = this.stopFn;
+              this.stopFn = null;
+              if (prevStop) prevStop();
               setTimeout(() => this.subscribe(resumeCursor, onPayment, onError, retryCount + 1), delay);
             })
             .catch(() => {
+              const prevStop = this.stopFn;
+              this.stopFn = null;
+              if (prevStop) prevStop();
               setTimeout(() => this.subscribe(cursor, onPayment, onError, retryCount + 1), delay);
             });
         },
       });
 
+    // Close the previous stream before storing the new handle (#162).
+    if (this.stopFn) {
+      this.stopFn();
+    }
     this.stopFn = stopStream;
+  }
+
+  /**
+   * Process one SSE record end-to-end:
+   * 1. Fetch the transaction (with retries) to get the memo (#161).
+   * 2. Parse the record into a PaymentEvent.
+   * 3. Call onPayment.
+   * 4. Save the cursor AFTER the handler finishes (#160).
+   *
+   * Returns the paging_token of the processed record on success (or after a
+   * recoverable handler error), so the subscribe loop can update `cursor` and
+   * reset the reconnect backoff counter.
+   * Returns null when the event is skipped (not parseable).
+   */
+  private async handleRecord(
+    record: unknown,
+    onPayment: PaymentEventHandler,
+    onError: ErrorHandler | undefined,
+  ): Promise<string | null> {
+    const rec = record as { paging_token?: string };
+    const pagingToken = rec.paging_token ?? null;
+
+    // Fetch transaction details to get memo — with retries (#161).
+    let memoType: string | undefined;
+    let memoValue: string | undefined;
+    let createdAt: string | undefined;
+    const txHash = (record as { transaction_hash?: string }).transaction_hash ?? '(unknown)';
+
+    try {
+      const tx = await this.fetchTxWithRetry(record);
+      if (tx !== null) {
+        memoType = tx.memo_type;
+        memoValue = tx.memo;
+        createdAt = tx.created_at;
+      }
+      // tx === null means no transaction function on the record; emit with memo: { type: 'none' }
+    } catch (err) {
+      // All retry attempts exhausted. Report through onError with the tx hash
+      // so the caller knows which transaction was affected, and do NOT emit a
+      // memo-less payment event — a transient Horizon error must not silently
+      // drop a real payment (#161).
+      const error = new Error(
+        `[horizon-listener] transaction fetch failed for ${txHash} after ${this.opts.txFetchRetries} attempts: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      if (onError) {
+        onError(error);
+      } else {
+        console.error(error.message);
+      }
+      // Still advance the cursor so one poison event cannot block the stream (#160).
+      if (pagingToken) {
+        await this.opts.cursorStore.save(pagingToken).catch((saveErr: unknown) => {
+          console.error('[horizon-listener] cursor save error:', saveErr);
+        });
+      }
+      return pagingToken;
+    }
+
+    const event = parseHorizonRecord(
+      record as Horizon.ServerApi.OperationRecord,
+      memoType,
+      memoValue,
+      createdAt,
+      this.merchantAddress,
+    );
+
+    if (event) {
+      try {
+        await Promise.resolve(onPayment(event));
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        if (onError) {
+          onError(error);
+        } else {
+          console.error('[horizon-listener] payment callback threw:', error);
+        }
+      }
+    } else {
+      // Warn once per unknown operation type so silent drops are observable.
+      const rawType = (record as { type?: string }).type;
+      if (
+        rawType &&
+        !PAYMENT_TYPES.has(rawType) &&
+        rawType !== CLAIMABLE_BALANCE_TYPE &&
+        !this.warnedTypes.has(rawType)
+      ) {
+        this.warnedTypes.add(rawType);
+        console.warn(`[horizon-listener] unrecognised operation type "${rawType}" — skipping`);
+      }
+    }
+
+    // Save cursor AFTER the handler finishes (#160).
+    if (pagingToken) {
+      await this.opts.cursorStore.save(pagingToken).catch((err: unknown) => {
+        console.error('[horizon-listener] cursor save error:', err);
+      });
+    }
+
+    return pagingToken;
   }
 }
