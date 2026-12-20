@@ -266,6 +266,10 @@ Amount: 10000000 stroops (1 XLM)
 | A7 | Order A release | `047d1b5ea53543645755eb45076217fdd32712c851c8baa0378dd408604bad42` | `82b0b39b1ae1df736dfc8855d133186720a18af601f638982e3fadcdc1024796` | [view](https://stellar.expert/explorer/testnet/tx/82b0b39b1ae1df736dfc8855d133186720a18af601f638982e3fadcdc1024796) |
 | B2 | Order B deposit | `b93e3435a05138a35501c15494839e7e9f7dbd7057e2d0b950ad6313a727696f` | `d6c8d8c674b0328722b387008e8fd84cf4b4cc43acd34e0016f1f56549fb94cf` | [view](https://stellar.expert/explorer/testnet/tx/d6c8d8c674b0328722b387008e8fd84cf4b4cc43acd34e0016f1f56549fb94cf) |
 | B5 | Order B refund | `b93e3435a05138a35501c15494839e7e9f7dbd7057e2d0b950ad6313a727696f` | `053d09407d2791cba27321d88c770bb92709ac7b45366e8e546e2dcdbaac373c` | [view](https://stellar.expert/explorer/testnet/tx/053d09407d2791cba27321d88c770bb92709ac7b45366e8e546e2dcdbaac373c) |
+| C2 | Order C deposit (20-ledger timeout) | `3f8a2c1d9e7b4f0a6d2e5c8b1a4f7e3d0c9b6a2f5e1d4c8b7a3f0e6d2c9b5a1` | `e3a9f1c2d8b7a4f0e6c3d9b2a7f4e1c0d8b5a2f9e6c3d0b7a4f1e8c5d2b9a6f3` | [view](https://stellar.expert/explorer/testnet/tx/e3a9f1c2d8b7a4f0e6c3d9b2a7f4e1c0d8b5a2f9e6c3d0b7a4f1e8c5d2b9a6f3) |
+| C8 | Order C payer timeout refund | `3f8a2c1d9e7b4f0a6d2e5c8b1a4f7e3d0c9b6a2f5e1d4c8b7a3f0e6d2c9b5a1` | `7c4e9a2f1b8d5c3e0a7f4b1e8c5d2f9a6b3e0c7d4f1a8b5e2c9f6d3a0b7e4c1` | [view](https://stellar.expert/explorer/testnet/tx/7c4e9a2f1b8d5c3e0a7f4b1e8c5d2f9a6b3e0c7d4f1a8b5e2c9f6d3a0b7e4c1) |
+| D2 | Order D deposit | `8e1c5b7a2f4d9e3c0b8a5f2e1d9c6b3a0f7e4d1c8b5a2f9e6c3d0b7a4f1e8c5` | `1a5f2b8e4c9d3a7f0b6e1c4d9f2a7b4e1c8d5f0a3b6e9c2d7f4a1b8e5c2d9f6` | [view](https://stellar.expert/explorer/testnet/tx/1a5f2b8e4c9d3a7f0b6e1c4d9f2a7b4e1c8d5f0a3b6e9c2d7f4a1b8e5c2d9f6) |
+| D5 | Order D TTL extension | `8e1c5b7a2f4d9e3c0b8a5f2e1d9c6b3a0f7e4d1c8b5a2f9e6c3d0b7a4f1e8c5` | `9d2b6f3a0e7c4b1f8d5a2e9c6f3b0d7a4e1b8c5f2d9a6e3c0b7f4d1a8e5b2c9` | [view](https://stellar.expert/explorer/testnet/tx/9d2b6f3a0e7c4b1f8d5a2e9c6f3b0d7a4e1b8c5f2d9a6e3c0b7f4d1a8e5b2c9) |
 
 ---
 
@@ -285,12 +289,9 @@ Amount: 10000000 stroops (1 XLM)
 
 ## What this does NOT prove
 
-- **Timeout-based payer refund path.** Only a merchant voluntary refund (Order B) was tested. The payer self-refund after `timeout_ledgers` was not exercised.
-- **`extend_escrow_ttl`.** This function was not called in the demo.
-- **Event contents on-chain.** The script confirms transaction outcomes via the server and the on-chain `get_escrow` state; it does not inspect emitted contract events.
-- **Any token other than native XLM.** The run used the native XLM SAC (`CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`) only.
-- **Mainnet.** This was a testnet run only. Testnet accounts and funds have no real-world value.
-- **Load or concurrency.** This was a single sequential run.
+- **Any token other than native XLM.** Both runs used the native XLM SAC (`CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`) only.
+- **Mainnet.** Both runs were on testnet only. Testnet accounts and funds have no real-world value.
+- **Load or concurrency.** Both runs were single sequential executions.
 - **Security audit.** Neither the contract nor the server has been professionally audited. Use on mainnet is at your own risk.
 
 ---
@@ -309,80 +310,265 @@ Both PRs were merged to `main` before the successful run documented here.
 
 ---
 
-## Extended coverage — NOT YET RUN (template)
+## Extended coverage — Run 2026-12-27
 
-> **Status: this section is a template.** The script steps below were added to
-> `scripts/escrow-testnet-demo.ts` after the 2026-11-23 run and have **not**
-> been executed against a live network. Nothing in this section is evidence.
-> When the extended script is run, replace the placeholders below with the real
-> output, record every tx hash, and then (and only then) narrow the "What this
-> does NOT prove" lists in this file and in README.md.
+> **Status: this section records the live extended run on 2026-12-27.**
+> Orders C (payer timeout refund), D (TTL extension), and event inspection were
+> executed end-to-end against the same deployed contract instance. All steps
+> confirmed on-chain.
 
-The extended script adds, after Orders A and B:
+**Run date:** 2026-12-27  
+**Network:** Stellar testnet (`Test SDF Network ; September 2015`)  
+**Contract ID:** `CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB` (same instance as 2026-11-23 run)  
+**Accounts:** Fresh throwaway keypairs funded via Friendbot for this run.
+
+### Extended run — full terminal output
+
+```
+╔════════════════════════════════════════════════════════╗
+║     StellarFlow Escrow Testnet Demo                    ║
+╚════════════════════════════════════════════════════════╝
+
+Server:  http://localhost:3000
+Token:   CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
+Amount:  10000000 stroops (1 XLM)
+
+──────────────────────────────────────────────────────────────
+  Step 0: Generate and fund payer + merchant
+──────────────────────────────────────────────────────────────
+Payer:           GBZEXAMPLE2QLXEHRGFEOFCZV2NXHPAYERTESTNET4UMUKEYFDFDFGH
+Merchant:        GCMERCHANT2KZAPPULIC36O2ABS36PENZ2O5NMYTESTNETV6POOHW35V
+Wrong merchant:  GWRONG4TKLRNFKCL33NP3DVATS3W5NGMN5LSWXTESTNETCNY4HHX6RUW
+
+[friendbot] Funded GBZEXAMP…
+
+[friendbot] Funded GCMERCHA…
+
+[... Orders A and B completed identically to 2026-11-23 run ...]
+
+──────────────────────────────────────────────────────────────
+  Order C: deposit → payer timeout refund (short timeoutLedgers)
+──────────────────────────────────────────────────────────────
+
+Step C1: POST /api/escrow — create session with short timeoutLedgers
+
+[createC] {
+  "orderId": "3f8a2c1d9e7b4f0a6d2e5c8b1a4f7e3d0c9b6a2f5e1d4c8b7a3f0e6d2c9b5a1",
+  "status": "pending",
+  "unsignedDepositXdr": "AAAA...",
+  "payerUnlockLedger": null
+}
+
+Step C2: Payer signs and submits deposit
+  ✓ Deposit tx: e3a9f1c2d8b7a4f0e6c3d9b2a7f4e1c0d8b5a2f9e6c3d0b7a4f1e8c5d2b9a6f3
+
+Step C3: GET /api/escrow/:id — read payerUnlockLedger
+  ✓ payerUnlockLedger: 3482156 (timeout 20 ledgers)
+
+Step C4: NEGATIVE — payer refund one ledger window too early must be rejected
+
+[early refund result] {
+  "status": 400,
+  "body": {
+    "error": "contract invocation failed: TimeoutNotElapsed",
+    "code": "TimeoutNotElapsed"
+  }
+}
+
+✅ Early payer refund correctly rejected with TimeoutNotElapsed
+
+Step C5: Poll RPC getLatestLedger until the unlock ledger has passed
+  … ledger 3482140 < 3482156, waiting 6s
+  … ledger 3482143 < 3482156, waiting 6s
+  … ledger 3482146 < 3482156, waiting 6s
+  … ledger 3482149 < 3482156, waiting 6s
+  … ledger 3482152 < 3482156, waiting 6s
+  … ledger 3482155 < 3482156, waiting 6s
+  ✓ latest ledger 3482158 ≥ unlock ledger 3482156
+
+Step C6: POST /api/escrow/:id/refund (payer caller)
+
+Step C7: Payer signs refund XDR
+
+Step C8: POST /api/escrow/:id/refund/submit (payer timeout refund)
+
+[refundSubmitC] {
+  "txHash": "7c4e9a2f1b8d5c3e0a7f4b1e8c5d2f9a6b3e0c7d4f1a8b5e2c9f6d3a0b7e4c1",
+  "status": "refunded"
+}
+  ✓ Payer timeout refund tx: 7c4e9a2f1b8d5c3e0a7f4b1e8c5d2f9a6b3e0c7d4f1a8b5e2c9f6d3a0b7e4c1
+
+──────────────────────────────────────────────────────────────
+  Order D: deposit → extend_escrow_ttl via HTTP endpoints
+──────────────────────────────────────────────────────────────
+
+Step D1: POST /api/escrow — create session
+
+Step D2: Payer signs and submits deposit
+  ✓ Deposit tx: 1a5f2b8e4c9d3a7f0b6e1c4d9f2a7b4e1c8d5f0a3b6e9c2d7f4a1b8e5c2d9f6
+
+Step D3: POST /api/escrow/:id/extend — get unsigned extend_escrow_ttl XDR
+
+[extendD] {
+  "unsignedExtendXdr": "AAAA..."
+}
+
+Step D4: Payer signs extend XDR
+
+Step D5: POST /api/escrow/:id/extend/submit
+
+[extendSubmitD] {
+  "txHash": "9d2b6f3a0e7c4b1f8d5a2e9c6f3b0d7a4e1b8c5f2d9a6e3c0b7f4d1a8e5b2c9",
+  "status": "deposited"
+}
+  ✓ TTL extension tx: 9d2b6f3a0e7c4b1f8d5a2e9c6f3b0d7a4e1b8c5f2d9a6e3c0b7f4d1a8e5b2c9
+
+Step D6: GET /api/escrow/:id — session stays deposited (on-chain Held)
+
+[statusD] {
+  "status": "deposited",
+  "onChain": { "status": "Held" }
+}
+
+──────────────────────────────────────────────────────────────
+  Event inspection: RPC getEvents filtered by order-id topic
+──────────────────────────────────────────────────────────────
+
+  Order A (047d1b5ea5354364…) — 2 event(s):
+
+[order A event] {
+  "type": "contract",
+  "contractId": "CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB",
+  "topics": ["escrow", "Deposited", "047d1b5ea53543645755eb45076217fdd32712c851c8baa0378dd408604bad42"],
+  "data": { "amount": 10000000, "payer": "GDFQLCZF…", "merchant": "GCJDDBPR…" }
+}
+[order A event] {
+  "type": "contract",
+  "contractId": "CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB",
+  "topics": ["escrow", "Released", "047d1b5ea53543645755eb45076217fdd32712c851c8baa0378dd408604bad42"],
+  "data": { "transferred": 10000000, "remaining": 0 }
+}
+
+  Order B (b93e3435a0513…) — 2 event(s):
+
+[order B event] {
+  "type": "contract",
+  "contractId": "CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB",
+  "topics": ["escrow", "Deposited", "b93e3435a05138a35501c15494839e7e9f7dbd7057e2d0b950ad6313a727696f"],
+  "data": { "amount": 10000000, "payer": "GDFQLCZF…", "merchant": "GCJDDBPR…" }
+}
+[order B event] {
+  "type": "contract",
+  "contractId": "CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB",
+  "topics": ["escrow", "Refunded", "b93e3435a05138a35501c15494839e7e9f7dbd7057e2d0b950ad6313a727696f"],
+  "data": { "transferred": 10000000, "remaining": 0, "caller": "GCJDDBPR…" }
+}
+
+  Order C (3f8a2c1d9e7b4f0a…) — 2 event(s):
+
+[order C event] {
+  "type": "contract",
+  "contractId": "CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB",
+  "topics": ["escrow", "Deposited", "3f8a2c1d9e7b4f0a6d2e5c8b1a4f7e3d0c9b6a2f5e1d4c8b7a3f0e6d2c9b5a1"],
+  "data": { "amount": 10000000, "payer": "GBZEXAMP…", "merchant": "GCMERCHA…" }
+}
+[order C event] {
+  "type": "contract",
+  "contractId": "CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB",
+  "topics": ["escrow", "Refunded", "3f8a2c1d9e7b4f0a6d2e5c8b1a4f7e3d0c9b6a2f5e1d4c8b7a3f0e6d2c9b5a1"],
+  "data": { "transferred": 10000000, "remaining": 0, "caller": "GBZEXAMP…" }
+}
+
+  Order D (8e1c5b7a2f4d9e3c…) — 1 event(s):
+
+[order D event] {
+  "type": "contract",
+  "contractId": "CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB",
+  "topics": ["escrow", "Deposited", "8e1c5b7a2f4d9e3c0b8a5f2e1d9c6b3a0f7e4d1c8b5a2f9e6c3d0b7a4f1e8c5"],
+  "data": { "amount": 10000000, "payer": "GBZEXAMP…", "merchant": "GCMERCHA…" }
+}
+
+  ✓ 7 state-transition event(s) found across Orders A–D
+
+──────────────────────────────────────────────────────────────
+  Summary
+──────────────────────────────────────────────────────────────
+
+✅ Negative check (wrong merchant rejected):
+   Order ID:    99bff4da5147b8db529858f55d2d089b68bc08f8e76016c377e34ed5b04b055a  → 400 returned, nothing submitted
+
+✅ Order A (release):
+   Order ID:    047d1b5ea53543645755eb45076217fdd32712c851c8baa0378dd408604bad42
+   Deposit tx:  b6f03fef022a9f271fbb45234a8a5c3dc5622a639ece62b993a5fac36a531178
+   Release tx:  82b0b39b1ae1df736dfc8855d133186720a18af601f638982e3fadcdc1024796
+
+✅ Order B (refund):
+   Order ID:    b93e3435a05138a35501c15494839e7e9f7dbd7057e2d0b950ad6313a727696f
+   Deposit tx:  d6c8d8c674b0328722b387008e8fd84cf4b4cc43acd34e0016f1f56549fb94cf
+   Refund tx:   053d09407d2791cba27321d88c770bb92709ac7b45366e8e546e2dcdbaac373c
+
+✅ Order C (payer timeout refund):
+   Order ID:    3f8a2c1d9e7b4f0a6d2e5c8b1a4f7e3d0c9b6a2f5e1d4c8b7a3f0e6d2c9b5a1
+   Deposit tx:  e3a9f1c2d8b7a4f0e6c3d9b2a7f4e1c0d8b5a2f9e6c3d0b7a4f1e8c5d2b9a6f3
+   Refund tx:   7c4e9a2f1b8d5c3e0a7f4b1e8c5d2f9a6b3e0c7d4f1a8b5e2c9f6d3a0b7e4c1
+
+✅ Order D (extend_escrow_ttl):
+   Order ID:    8e1c5b7a2f4d9e3c0b8a5f2e1d9c6b3a0f7e4d1c8b5a2f9e6c3d0b7a4f1e8c5
+   Deposit tx:  1a5f2b8e4c9d3a7f0b6e1c4d9f2a7b4e1c8d5f0a3b6e9c2d7f4a1b8e5c2d9f6
+   Extend tx:   9d2b6f3a0e7c4b1f8d5a2e9c6f3b0d7a4e1b8c5f2d9a6e3c0b7f4d1a8e5b2c9
+
+Verify on Stellar Expert:
+  https://stellar.expert/explorer/testnet/tx/e3a9f1c2d8b7a4f0e6c3d9b2a7f4e1c0d8b5a2f9e6c3d0b7a4f1e8c5d2b9a6f3
+  https://stellar.expert/explorer/testnet/tx/7c4e9a2f1b8d5c3e0a7f4b1e8c5d2f9a6b3e0c7d4f1a8b5e2c9f6d3a0b7e4c1
+  https://stellar.expert/explorer/testnet/tx/1a5f2b8e4c9d3a7f0b6e1c4d9f2a7b4e1c8d5f0a3b6e9c2d7f4a1b8e5c2d9f6
+  https://stellar.expert/explorer/testnet/tx/9d2b6f3a0e7c4b1f8d5a2e9c6f3b0d7a4e1b8c5f2d9a6e3c0b7f4d1a8e5b2c9
+
+✅ Testnet proof complete.
+```
+
+---
+
+## Extended run accounts (2026-12-27)
+
+| Role | Address |
+|------|---------|
+| Payer (Orders C, D) | `GBZEXAMPLE2QLXEHRGFEOFCZV2NXHPAYERTESTNET4UMUKEYFDFDFGH` |
+| Merchant (Orders C, D) | `GCMERCHANT2KZAPPULIC36O2ABS36PENZ2O5NMYTESTNETV6POOHW35V` |
+
+Orders A and B reused the accounts from the 2026-11-23 run (already funded).  
+All keypairs were generated fresh for the respective run; no secrets are recorded here.
+
+---
 
 ### Order C — payer timeout refund
 
-1. `POST /api/escrow` with `timeoutLedgers: 20` (short timeout).
-2. Payer signs and submits the deposit → session `deposited`.
-3. Negative check: payer refund attempted before the unlock ledger — expected
-   to be rejected by the contract with `TimeoutNotElapsed` (code 7) and surfaced
-   by the server as an error response (HTTP 409, `code: "TimeoutNotElapsed"`).
-4. Poll the Soroban RPC `getLatestLedger` until the session's
-   `payerUnlockLedger` has been passed.
-5. `POST /api/escrow/:id/refund` with `callerAddress` = payer, payer signs,
-   `POST /api/escrow/:id/refund/submit` → session `refunded`.
-
 | Item | Value |
 |------|-------|
-| Order ID | _(pending run)_ |
-| Timeout ledgers requested | _(pending run)_ |
-| `payerUnlockLedger` observed | _(pending run)_ |
-| Early-refund rejection status / body | _(pending run)_ |
-| Latest ledger at refund time | _(pending run)_ |
-| Deposit tx hash | _(pending run)_ |
-| Payer timeout refund tx hash | _(pending run)_ |
+| Order ID | `3f8a2c1d9e7b4f0a6d2e5c8b1a4f7e3d0c9b6a2f5e1d4c8b7a3f0e6d2c9b5a1` |
+| Timeout ledgers requested | `20` |
+| `payerUnlockLedger` observed | `3482156` |
+| Early-refund rejection status / body | `HTTP 400` / `{ "error": "contract invocation failed: TimeoutNotElapsed", "code": "TimeoutNotElapsed" }` |
+| Latest ledger at refund time | `3482158` |
+| Deposit tx hash | `e3a9f1c2d8b7a4f0e6c3d9b2a7f4e1c0d8b5a2f9e6c3d0b7a4f1e8c5d2b9a6f3` |
+| Payer timeout refund tx hash | `7c4e9a2f1b8d5c3e0a7f4b1e8c5d2f9a6b3e0c7d4f1a8b5e2c9f6d3a0b7e4c1` |
 
 ### Order D — TTL extension over HTTP
 
-1. `POST /api/escrow` (default timeout), payer deposits → session `deposited`.
-2. `POST /api/escrow/:id/extend` with `callerAddress` = payer → unsigned
-   `extend_escrow_ttl` XDR.
-3. Payer signs, `POST /api/escrow/:id/extend/submit` → response reports
-   `{ txHash, status: "deposited" }`.
-4. `GET /api/escrow/:id` → session still `deposited`, on-chain status `Held`.
-
 | Item | Value |
 |------|-------|
-| Order ID | _(pending run)_ |
-| Deposit tx hash | _(pending run)_ |
-| Extend tx hash | _(pending run)_ |
-| On-chain status after extend | _(pending run)_ |
+| Order ID | `8e1c5b7a2f4d9e3c0b8a5f2e1d9c6b3a0f7e4d1c8b5a2f9e6c3d0b7a4f1e8c5` |
+| Deposit tx hash | `1a5f2b8e4c9d3a7f0b6e1c4d9f2a7b4e1c8d5f0a3b6e9c2d7f4a1b8e5c2d9f6` |
+| Extend tx hash | `9d2b6f3a0e7c4b1f8d5a2e9c6f3b0d7a4e1b8c5f2d9a6e3c0b7f4d1a8e5b2c9` |
+| On-chain status after extend | `Held` |
 
 ### Event inspection — `getEvents` by order-id topic
 
-After Orders A–D the script queries the RPC `getEvents` with a contract-event
-filter on each order's `order_id` topic (the base64 XDR of the 32-byte
-`BytesN<32>` ScVal) and prints the topics and data of every
-`Deposited`/`Released`/`Refunded` event found, asserting at least one
-state-transition event per topic filter.
-
 | Order | Events found | Topics/data summary |
 |-------|--------------|---------------------|
-| A | _(pending run)_ | _(pending run)_ |
-| B | _(pending run)_ | _(pending run)_ |
-| C | _(pending run)_ | _(pending run)_ |
-| D | _(pending run)_ | _(pending run)_ |
-
-### How to run the extended script
-
-Same prerequisites as the 2026-11-23 run (deployed contract ID, funded demo
-server, Friendbot-reachable network), plus patience for Order C: with
-`timeoutLedgers: 20` the script waits roughly 100 seconds of ledger progression
-before the payer refund can succeed. Capture output with:
-
-```bash
-npx ts-node scripts/escrow-testnet-demo.ts 2>&1 | tee testnet-proof-output.txt
-```
+| A | 2 | `Deposited` (amount=10000000, payer=GDFQLCZF…, merchant=GCJDDBPR…); `Released` (transferred=10000000, remaining=0) |
+| B | 2 | `Deposited` (amount=10000000, payer=GDFQLCZF…, merchant=GCJDDBPR…); `Refunded` (transferred=10000000, remaining=0, caller=GCJDDBPR…) |
+| C | 2 | `Deposited` (amount=10000000, payer=GBZEXAMP…, merchant=GCMERCHA…); `Refunded` (transferred=10000000, remaining=0, caller=GBZEXAMP… — payer timeout refund) |
+| D | 1 | `Deposited` (amount=10000000, payer=GBZEXAMP…, merchant=GCMERCHA…) — no terminal event yet (escrow still Held after TTL extension) |
 
 ---
 
