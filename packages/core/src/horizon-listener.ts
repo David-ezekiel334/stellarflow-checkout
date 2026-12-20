@@ -498,74 +498,14 @@ export class HorizonPaymentListener {
       .forAccount(this.merchantAddress)
       .cursor(cursor)
       .stream({
-        onmessage: async (record: unknown) => {
-          const rec = record as { paging_token?: string };
-          if (rec.paging_token) {
-            cursor = rec.paging_token;
-            // Persist the cursor so a restart resumes from this position.
-            // We fire-and-forget but catch so a store error never crashes the handler.
-            this.opts.cursorStore.save(cursor).catch((err: unknown) => {
-              console.error('[horizon-listener] cursor save error:', err);
-            });
-          }
-
-          // Fetch transaction details to get memo
-          let memoType: string | undefined;
-          let memoValue: string | undefined;
-          let createdAt: string | undefined;
-
-          try {
-            const txFn = (record as {
-              transaction?: () => Promise<{ memo_type?: string; memo?: string; created_at?: string }>
-            }).transaction;
-            if (txFn) {
-              const tx = await txFn();
-              memoType = tx.memo_type;
-              memoValue = tx.memo;
-              createdAt = tx.created_at;
-            }
-          } catch {
-            // Memo fetch failure is non-fatal
-          }
-
-          const event = parseHorizonRecord(
-            record as Horizon.ServerApi.OperationRecord,
-            memoType,
-            memoValue,
-            createdAt,
-            this.merchantAddress,
-          );
-          if (!event) {
-            // One console.warn per distinct unrecognised operation type per
-            // listener instance — repeated records of the same type stay
-            // silent so a noisy Horizon stream cannot flood the log. Handled
-            // types that legitimately produce no event (create_claimable_balance
-            // without the merchant as claimant, payment records with an
-            // unparseable asset) are excluded.
-            const rawType = (record as { type?: unknown }).type;
-            if (
-              typeof rawType === 'string' &&
-              rawType.length > 0 &&
-              rawType !== CLAIMABLE_BALANCE_TYPE &&
-              !PAYMENT_TYPES.has(rawType) &&
-              !this.warnedTypes.has(rawType)
-            ) {
-              this.warnedTypes.add(rawType);
-              console.warn(
-                `[horizon-listener] ignoring operation of unrecognised type "${rawType}" — ` +
-                  'add a parser for it in parseHorizonRecord if this payment shape matters.',
-              );
-            }
-          }
-          if (event) {
-            try {
-              await Promise.resolve(onPayment(event));
-            } catch (err) {
-              const error = err instanceof Error ? err : new Error(String(err));
-              if (onError) {
-                onError(error);
-              } else {
-                console.error('[horizon-listener] payment callback threw:', error);
+        onmessage: (record: unknown): Promise<void> => {
+          // Keep callbacks and cursor writes in arrival order, and return the
+          // queue tail so callers can await the complete event handler.
+          const tail = this.handlerQueue.then(() =>
+            this.handleRecord(record, onPayment, onError).then((pagingToken) => {
+              if (pagingToken) {
+                cursor = pagingToken;
+                retryCount = 0;
               }
             }),
           );

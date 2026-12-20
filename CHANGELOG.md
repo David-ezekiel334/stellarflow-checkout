@@ -12,6 +12,22 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-20 — fix/core-horizon-listener-queue-206
+
+**Changes:**
+- `packages/core/src/horizon-listener.ts`: restored the SSE callback's promise-queue path through `handleRecord`, advancing the cursor and resetting reconnect backoff only after processing completes.
+
+**Why:** A malformed merge of the listener queue refactor left an inline handler followed by unmatched queue syntax and an undefined `tail`, so TypeScript compilation failed before the reported tests could run.
+
+**Tests:**
+- `npm test -- --runInBand packages/core/src/__tests__/horizon-listener-integration.test.ts packages/core/src/__tests__/horizon-listener.test.ts packages/server/src/__tests__/payment-pipeline.test.ts` — passed (3 suites, 90 tests).
+- `npm run typecheck` — passed.
+- `.\node_modules\.bin\eslint.cmd packages/core/src/horizon-listener.ts` — passed.
+- `npm test -- --runInBand` — failed on Windows with process exit code `-1073741819`.
+- `npm run lint` — failed because the repository's single-quoted globs were passed literally on Windows; running equivalent ESLint globs reported five unused-variable errors in untouched test files.
+
+**Limits:** The focused suites pass, but the full Jest suite and repository-wide lint remain unverified in this Windows environment.
+
 ### 2026-12-20 — ci/179-audits-coverage-thresholds
 
 **Changes:**
