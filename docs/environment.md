@@ -30,15 +30,34 @@ The server exits at startup when a required variable is missing or invalid.
 | `CORS_ORIGIN` | (same-origin) | Allowed `Access-Control-Allow-Origin` value. Unset means same-origin; set to `*` or a specific origin for cross-origin widget deployments. |
 | `CURSOR_FILE` | `./horizon-cursor.txt` relative to the demo package | Path where the Horizon SSE paging token is persisted across restarts. Point to a persistent volume in production (e.g. `/var/data/horizon-cursor.txt` on Render). |
 | `SESSION_STORE` | `memory` | `memory` — in-memory store, lost on restart (development only); `sqlite` — persistent SQLite backed by `SQLITE_DB_PATH`. |
-| `SQLITE_DB_PATH` | `./stellarflow-sessions.db` | SQLite database file path. Used when `SESSION_STORE=sqlite` or `ESCROW_SESSION_STORE=sqlite`. The classic session store, idempotency store, and escrow session store all share this file. |
+| `SQLITE_DB_PATH` | `./stellarflow-sessions.db` | SQLite database file path. Used when `SESSION_STORE=sqlite` or `ESCROW_SESSION_STORE=sqlite`. The classic session store, idempotency store, and escrow session store all share this file. File databases are opened with `PRAGMA journal_mode = WAL`, `synchronous = NORMAL`, and `busy_timeout = 5000`. WAL mode allows multiple read connections to coexist with one writer; `busy_timeout = 5000` retries for up to 5 seconds before returning `SQLITE_BUSY`. These pragmas are skipped for `:memory:` databases. |
 | `ESCROW_SESSION_STORE` | `memory` | Backend for escrow checkout sessions. `memory` — in-process store, lost on restart (on-chain escrow records are unaffected, but the server can no longer validate submits or settle those sessions); `sqlite` — persistent `SqliteEscrowSessionStore` backed by `SQLITE_DB_PATH`, so escrow sessions survive a server restart. Unknown values fall back to `memory`, mirroring `SESSION_STORE`. |
 | `PRICE_SOURCE` | `coingecko` | `coingecko` — CoinGecko free API (no config needed); `reflector` — Reflector on-chain oracle (requires `REFLECTOR_CONTRACT_ID`). |
 | `REFLECTOR_CONTRACT_ID` | — | Required when `PRICE_SOURCE=reflector`. Deployed Reflector oracle contract address (C…). Mainnet ReflectorPulse: `CAFJZQWSED6YAWZU3GWRTOCNPPCGBN32L7QV43XX5LZLFTK6JLN34DLN`. |
 | `REFLECTOR_RPC_URL` | Falls back to `SOROBAN_RPC_URL`, then to the network default | Soroban RPC endpoint used by `ReflectorPriceSource`. |
-| `SESSION_SWEEP_INTERVAL_MS` | `60000` (60 seconds) | How often the server sweeps for `submitting` sessions that have passed their `expiresAt` and transitions them to `expired`. |
-| `WEBHOOK_URL` | — | Full URL of your webhook receiver. When set alongside `WEBHOOK_SECRET`, the demo delivers `payment.received` and `payment.review` events over HTTP as well as logging them to the console. |
+| `SESSION_SWEEP_INTERVAL_MS` | `60000` (60 seconds) | How often the server sweeps for `pending` and `submitting` sessions that have passed their `expiresAt` and transitions them to `expired`. |
+| `WEBHOOK_URL` | — | Full URL of your webhook receiver. When set alongside `WEBHOOK_SECRET`, the demo delivers `payment.confirmed`, `payment.overpaid`, `payment.underpayment`, and `payment.review_required` events over HTTP as well as logging them to the console. |
 | `WEBHOOK_SECRET` | — | HMAC-SHA256 signing secret for HTTP webhook payloads. Verify the `X-StellarFlow-Signature` header on your server. Required when `WEBHOOK_URL` is set. |
 | `RELEASE_API_KEY` | — | Bearer token required on `POST /api/escrow/:id/release` and `POST /api/escrow/:id/release/submit`. The escrow router factory (`createEscrowRouterFromEnv`) reads this directly from the environment; the demo no longer passes it explicitly. When unset in `NODE_ENV=production`, those endpoints return 503. |
+
+---
+
+### Idempotency store pruning
+
+`SqliteIdempotencyStore` accumulates one row per processed transaction hash and
+does not prune automatically. Call `store.prune(olderThanMs)` from a
+maintenance job or scheduled task to delete rows whose `seen_at` is older than
+`olderThanMs` milliseconds ago.
+
+**The retention window you pass must exceed the longest window over which your
+Horizon cursor might replay transactions.** If the cursor can replay up to 48
+hours of history, pass at least `172_800_000` (48 × 60 × 60 × 1000) ms. Pruning
+rows that are still within the cursor replay window breaks the idempotency
+guarantee and may cause the same payment to be processed twice.
+
+Rows with a `NULL` `seen_at` (inserted by an older version of the store before
+this column existed) are never pruned — they are kept indefinitely to avoid
+re-processing transactions whose timestamp is unknown.
 
 ---
 
