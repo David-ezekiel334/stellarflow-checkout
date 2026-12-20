@@ -8,14 +8,18 @@
  *   - StellarFlow.init() discovers [data-stellarflow] containers
  *   - StellarFlow.init() ignores containers missing data-api-url
  *   - StellarFlow.init() supports a custom selector
+ *   - StellarFlow.init() returns the created widget instances
  *   - StellarFlowWidget renders a checkout button into the container
  *   - StellarFlowWidget dispatches stellarflow:error on API failure
  *   - StellarFlowWidget skips rendering when apiUrl is missing
  *   - StellarFlowWidget.open() is idempotent: concurrent calls create one modal
  *   - handleInBrowserPay() signs and submits via the mocked wallet kit
+ *   - StellarFlowWidget.destroy() cleans up modal, intervals, and container
+ *   - StellarFlow.destroy() is a no-op for uninitialised elements
+ *   - A repeated init() on the same element keeps exactly one live instance
  */
 
-import { init, StellarFlowWidget, WIDGET_STRINGS } from '../widget.js';
+import { init, destroy, StellarFlowWidget, WIDGET_STRINGS } from '../widget.js';
 import { StellarWalletsKit } from '@creit.tech/stellar-wallets-kit/sdk';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -1032,5 +1036,203 @@ describe('reduced-motion CSS rule (issue #130)', () => {
     expect(styleEl.textContent).toContain('prefers-reduced-motion');
     expect(styleEl.textContent).toContain('animation: none');
     expect(styleEl.textContent).toContain('transition: none');
+  });
+});
+
+// ─── init() returns instances ────────────────────────────────────────────────
+
+describe('StellarFlow.init() — return value', () => {
+  it('returns an array of the StellarFlowWidget instances created', () => {
+    const c1 = makeContainer();
+    const c2 = makeContainer({ label: 'Second' });
+
+    const instances = init();
+
+    expect(Array.isArray(instances)).toBe(true);
+    expect(instances).toHaveLength(2);
+    instances.forEach((w) => expect(w).toBeInstanceOf(StellarFlowWidget));
+  });
+
+  it('returns an empty array when no matching containers exist', () => {
+    const instances = init();
+    expect(instances).toEqual([]);
+  });
+
+  it('does not include instances for containers that failed validation', () => {
+    const valid = makeContainer();
+    const invalid = document.createElement('div');
+    invalid.setAttribute('data-stellarflow', '');
+    invalid.setAttribute('data-api-url', 'https://store.example.com');
+    invalid.setAttribute('data-fiat-amount', 'not-a-number');
+    document.body.appendChild(invalid);
+
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const instances = init();
+    spy.mockRestore();
+
+    expect(instances).toHaveLength(1);
+    expect(instances[0].container).toBe(valid);
+  });
+});
+
+// ─── StellarFlowWidget.destroy() ─────────────────────────────────────────────
+
+describe('StellarFlowWidget.destroy()', () => {
+  it('removes the modal from document.body after destroy', () => {
+    jest.useFakeTimers();
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+      stringsRaw: null,
+      theme: 'light',
+    });
+    widget.render();
+
+    // Inject a fake modal directly (bypass the async open flow)
+    const backdrop = document.createElement('div');
+    backdrop.className = 'sf-modal-backdrop';
+    document.body.appendChild(backdrop);
+    widget.modal = backdrop;
+
+    widget.destroy();
+
+    expect(document.body.querySelector('.sf-modal-backdrop')).toBeNull();
+    jest.useRealTimers();
+  });
+
+  it('clears pollInterval and expiryInterval after destroy (fake timers)', () => {
+    jest.useFakeTimers();
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+      stringsRaw: null,
+      theme: 'light',
+    });
+    widget.render();
+
+    // Plant fake intervals
+    widget.pollInterval = setInterval(() => {}, 3000);
+    widget.expiryInterval = setInterval(() => {}, 1000);
+
+    widget.destroy();
+
+    expect(widget.pollInterval).toBeNull();
+    expect(widget.expiryInterval).toBeNull();
+    jest.useRealTimers();
+  });
+
+  it('clears the container innerHTML after destroy', () => {
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+      stringsRaw: null,
+      theme: 'light',
+    });
+    widget.render();
+
+    expect(el.querySelector('button')).not.toBeNull();
+    widget.destroy();
+    expect(el.innerHTML).toBe('');
+  });
+
+  it('removes sf-theme-dark from the container after destroy', () => {
+    const el = makeContainer();
+    el.classList.add('sf-theme-dark');
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+      stringsRaw: null,
+      theme: 'dark',
+    });
+    widget.render();
+    widget.destroy();
+    expect(el.classList.contains('sf-theme-dark')).toBe(false);
+  });
+
+  it('is safe to call twice (second call is a no-op)', () => {
+    const el = makeContainer();
+    const widget = new StellarFlowWidget(el, {
+      apiUrl: 'https://store.example.com',
+      fiatAmount: '9.99',
+      asset: 'XLM',
+      label: 'Test',
+      stringsRaw: null,
+      theme: 'light',
+    });
+    widget.render();
+    expect(() => { widget.destroy(); widget.destroy(); }).not.toThrow();
+  });
+});
+
+// ─── StellarFlow.destroy() — module-level helper ──────────────────────────────
+
+describe('StellarFlow.destroy()', () => {
+  it('is a no-op for elements that were never initialised (no throw)', () => {
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    expect(() => destroy(el)).not.toThrow();
+  });
+
+  it('is a no-op for a selector matching no initialised element', () => {
+    expect(() => destroy('#does-not-exist')).not.toThrow();
+  });
+
+  it('destroys the widget registered via init()', () => {
+    const el = makeContainer();
+    const [widget] = init();
+    expect(el.querySelector('button')).not.toBeNull();
+
+    destroy(el);
+
+    expect(el.innerHTML).toBe('');
+    // After destroy, calling destroy again via the module helper is still safe
+    expect(() => destroy(el)).not.toThrow();
+  });
+
+  it('destroys by CSS selector', () => {
+    const el = makeContainer();
+    el.id = 'sf-unique-id';
+    init();
+    expect(el.querySelector('button')).not.toBeNull();
+
+    destroy('#sf-unique-id');
+
+    expect(el.innerHTML).toBe('');
+  });
+});
+
+// ─── Repeated init() on same element ─────────────────────────────────────────
+
+describe('repeated init() on the same element', () => {
+  it('results in exactly one button after two init() calls', () => {
+    const el = makeContainer();
+    init();
+    init();
+    // Only one button should be present in the container
+    expect(el.querySelectorAll('button')).toHaveLength(1);
+  });
+
+  it('the second init() destroys the first instance', () => {
+    const el = makeContainer();
+    const [first] = init();
+    // Plant a fake interval so we can verify it's cleared
+    jest.useFakeTimers();
+    first.pollInterval = setInterval(() => {}, 3000);
+    const [second] = init();
+    expect(second).not.toBe(first);
+    // first instance should have been destroyed (pollInterval cleared)
+    expect(first.pollInterval).toBeNull();
+    jest.useRealTimers();
   });
 });
