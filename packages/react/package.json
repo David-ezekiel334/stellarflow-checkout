@@ -17,6 +17,18 @@
     "url": "https://github.com/joshuaodoh122-hub/stellarflow-checkout.git",
     "directory": "packages/react"
   },
+  "homepage": "https://github.com/joshuaodoh122-hub/stellarflow-checkout#readme",
+  "bugs": {
+    "url": "https://github.com/joshuaodoh122-hub/stellarflow-checkout/issues"
+  },
+  "keywords": [
+    "stellar",
+    "payments",
+    "checkout",
+    "react",
+    "widget",
+    "non-custodial"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "clean": "rm -rf dist *.tsbuildinfo",

@@ -58,6 +58,14 @@ jobs:
       - name: Claims audit check
         run: bash scripts/check_claims.sh
 
+      # Pack dry-run: runs npm pack --dry-run for each publishable workspace and
+      # asserts that every file declared in the manifest's "files" whitelist is
+      # present in the archive listing, and that the widget archive does not
+      # include its build scripts directory. Catches file-list regressions in
+      # any publishable package before they merge.
+      - name: Pack dry-run contents check
+        run: bash scripts/check_pack_contents.sh
+
       - name: Upload coverage
         uses: actions/upload-artifact@v4
         if: always() && matrix.node-version == '22.x'
