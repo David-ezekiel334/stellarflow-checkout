@@ -1,0 +1,47 @@
+version: 2
+
+updates:
+  # ── npm (workspace root — covers all packages/* via caret ranges) ──────────
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      # Group minor and patch updates together per workspace so they arrive as
+      # one proposal covering all packages in the monorepo at once.
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    # Major-version proposals arrive as individual PRs so they can be reviewed
+    # and tested separately before merging.
+    open-pull-requests-limit: 10
+
+  # ── Cargo (escrow contract) ────────────────────────────────────────────────
+  - package-ecosystem: "cargo"
+    directory: "/contracts/escrow"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    ignore:
+      # The contract pins soroban-sdk to an exact version ("=28.0.0") and the
+      # ed25519-dalek host-side pin is load-bearing (see Cargo.toml comment).
+      # Exclude major-version proposals for both so bumps remain deliberate
+      # lockfile changes reviewed by a maintainer.
+      - dependency-name: "soroban-sdk"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "ed25519-dalek"
+        update-types: ["version-update:semver-major"]
+    open-pull-requests-limit: 5
+
+  # ── GitHub Actions ─────────────────────────────────────────────────────────
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+
+  # Note: no Docker ecosystem entry — the repository contains no Dockerfile.
+  # No pip/Python ecosystem — no Python files are present.

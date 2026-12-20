@@ -37,6 +37,28 @@ npm test
 5. Commit with a descriptive message
 6. Push and open a pull request against `main`
 
+## Automated dependency updates
+
+Dependabot is configured in `.github/dependabot.yml` to open weekly update
+proposals for three ecosystems:
+
+- **npm** — minor and patch updates are grouped into one proposal per week so
+  the full workspace moves together. Major-version proposals arrive separately.
+- **Cargo** — weekly proposals for the `contracts/escrow` crate. The
+  `soroban-sdk` and `ed25519-dalek` pins are excluded from major-version
+  proposals because bumping them requires deliberate testing of the WASM build
+  and contract behaviour.
+- **GitHub Actions** — weekly proposals for the action tags pinned in
+  `.github/workflows/`.
+
+**Before merging a Dependabot proposal:**
+- All CI checks (`lint`, `typecheck`, `test`, `build`, `verify:sri`,
+  `check_claims`) must pass.
+- Ecosystems that commit a lockfile (`Cargo.lock`) must include the updated
+  lockfile in the proposal. Do not merge a Cargo update that drops the lockfile.
+- Add a dated `CHANGELOG.md` entry under `## [Unreleased]` noting which
+  dependency moved and why the update is safe.
+
 ## Code standards
 
 - TypeScript strict mode is required for all `core` and `server` code.

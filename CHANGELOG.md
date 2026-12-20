@@ -12,20 +12,19 @@ checklist.
 
 ## [Unreleased]
 
-### 2026-12-27 — fix/additional-payment-review-webhook-159
+### 2026-12-27 — ci/dependabot-config-136
 
 **Changes:**
-- `packages/server/src/payment-processor.ts`: `PaymentProcessor.process` now handles sessions in `paid`, `overpaid`, `underpayment`, `wrong_asset`, and `review_required` statuses. For these terminal statuses, `matchPayment` is run for idempotency and relevance checking; if the result is not `pending` (which covers duplicate txHash, memo mismatch, and destination mismatch), `fireReviewWebhookOnly` is called with reason `"additional payment received for session in status \"<status>\""`. The stored status is never changed on this path. The existing `expired` path and all active-session paths are unchanged.
-- `packages/server/src/__tests__/payment-processor.test.ts`: added `describe('PaymentProcessor — additional payments for already-terminal sessions (#159)')` with six tests covering the new behaviour. Updated two existing tests that asserted the old silent-drop behaviour (`does not re-process an already-paid session` → now asserts two webhooks; `does not re-process an already-overpaid session` → now asserts three webhooks).
-- `ARCHITECTURE.md`: added a new row to the review-cases table for "Additional payment for already-terminal session" documenting the `payment.review_required` webhook and unchanged status.
+- `.github/dependabot.yml` (new): Dependabot configuration with four ecosystem entries. npm at the repository root (weekly on Monday, minor/patch updates grouped into one proposal per week, major proposals individual). Cargo at `contracts/escrow` (weekly, `soroban-sdk` and `ed25519-dalek` excluded from major-version proposals). GitHub Actions at the root (weekly). No Docker or pip entries — no Dockerfile or Python files exist.
+- `CONTRIBUTING.md`: added "Automated dependency updates" section under the Workflow heading documenting the three ecosystems, the exclusion rationale for the Cargo pins, and the merge expectations (CI must pass, lockfile must be committed, CHANGELOG entry required).
 
-**Why:** Issue #159 — `PaymentProcessor.process` returned early for any session not in `pending`, `submitting`, or `expired`. A top-up payment arriving on an `underpayment` session and a retry payment arriving on a `paid` session were both silently dropped: no webhook, no log, no idempotency record. The merchant never learned that money arrived.
+**Why:** Issue #136 — the repository had no dependency-update configuration. All npm packages use caret ranges, the contract crate commits its lockfile, and two workflow files pin action tags, but nothing proposed updates proactively. Drift is only noticed when something breaks.
 
-**Tests:** `npm run lint`, `npm run typecheck`, `npm test -- --testPathPattern='payment-processor'` — 23 passed, 0 failed. Full suite baseline unchanged.
+**Tests:** `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run verify:sri`, `bash scripts/check_claims.sh` all pass. No proposals are opened by this change itself; Dependabot will open proposals on its first scheduled run after the file merges.
 
-**Limits:** The new review path uses `payment.review_required` for all terminal statuses (consistent with the expired path). A new event type (`payment.additional`) would add API surface; `payment.review_required` with the structured reason string is sufficient for merchants to route the event without parsing new types.
+**Limits:** This configures proposals only — it does not apply any update, migrate ranges to exact pins, or add any scheduled CI job. The Docker ecosystem is intentionally absent.
 
-closes #159
+closes #136
 
 ### 2025-07-15 — docs/readme-architecture-fixes-133
 
