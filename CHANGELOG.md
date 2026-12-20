@@ -12,6 +12,24 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-20 — test/177-randomized-settlement-invariants
+
+**Changes:**
+- `contracts/escrow/src/lib.rs`: added a deterministic randomized settlement-accounting harness (`run_randomized_settlement_invariants`) plus five named seed tests (`test_randomized_settlement_invariants_seed_{977,131071,262139,524287,1048573}`). A local xorshift64* PRNG drives 320 operations per seed across four concurrent escrow orders, mixing valid and invalid `deposit`, `release`, `refund`, and `extend_escrow_ttl` calls (duplicate deposits, zero/negative/over-remaining amounts, payer refunds before/after the timeout, third-party refund attempts, TTL extension of unknown orders). No new dependency is added.
+- Same file: after every operation the harness asserts `remaining == amount − Σ settled`, status `Held` exactly while `remaining > 0`, contract token balance == Σ `remaining` over held escrows, payer+merchant+contract balances == minted supply, and that terminal statuses never revert; each operation's outcome is compared with an off-chain shadow model of the contract's guard order. Every assertion message carries the seed and the operation index so a failing sequence can be replayed by re-running the named seed test.
+- `ARCHITECTURE.md`: new "Randomized settlement invariant tests" subsection under the escrow state machine documenting the five invariants, the operation mix, and the failure diagnostics.
+- `README.md`: Rust contract test count updated from 47 to 57 with the harness called out in the escrow status table.
+- `contracts/escrow/README.md`: partial-settlement section now points at the randomized harness.
+- `docs/claims-audit.md`: added VERIFIED rows for the four randomized invariant groups, updated the contract test-count row, and corrected one stale Jest title (`explicit releaseApiKey arg takes precedence over RELEASE_API_KEY env var`) that made `scripts/check_claims.sh` fail on an otherwise clean tree.
+
+**Why:** Issue #177 — the 47 hand-picked unit tests cover single sequences, so nothing checked the settlement-accounting invariants across many interleaved partial release/refund operations and their invalid counterparts.
+
+**Tests:** `cargo fmt --check` clean; `cargo clippy --locked --target wasm32v1-none -- -D warnings` clean (with `SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2=true` and stellar-cli 28.1.0 on PATH, mirroring contracts.yml); `cargo test --locked` → 57 passed, 0 failed; the five randomized seed tests alone finish in 4.9 s of test-process time (6.3 s wall including startup), under the 10 s budget; `bash scripts/check_claims.sh` → 204 rows checked, all OK; `npm run lint` clean.
+
+**Limits:** The harness models the contract's guard order and token accounting as implemented today; it cannot find bugs in behaviours it does not model (event payloads, TTL numeric targets, auth enforcement beyond mocked auths). Ledger advancement is simulated via the test Env, not real network timing.
+
+closes #177
+
 ### 2026-12-27 — ci/dependabot-config-136
 
 **Changes:**
