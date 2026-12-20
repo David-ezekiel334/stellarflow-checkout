@@ -88,6 +88,37 @@ function ensureKitInit(_networkPassphrase) {
   kitUnsubs.push(unsubState, unsubDisconnect);
 }
 
+// ─── Default user-visible strings ────────────────────────────────────────────
+
+/**
+ * Default English strings rendered to customers. Pass a subset of these keys
+ * in `data-strings` (as a JSON object) to override specific messages.
+ * Unknown keys are ignored; invalid JSON falls back to these defaults.
+ *
+ * Keys are stable identifiers. Do not remove or rename a key without a
+ * deprecation path — integrators may reference them by name.
+ */
+export const WIDGET_STRINGS = {
+  triggerLabel: 'Pay with Stellar',
+  preparingCheckout: 'Preparing checkout…',
+  waitingForPayment: 'Waiting for payment…',
+  paymentConfirmed: 'Payment confirmed! Thank you.',
+  quoteExpired: 'Quote expired. Please start over for a fresh price.',
+  overpaidConfirmed: 'Payment confirmed. Overpayment detected — merchant will reconcile.',
+  connectionLost: 'Connection lost — close this window and try again.',
+  buildingTransaction: 'Building transaction…',
+  checkYourWallet: 'Check your wallet to approve…',
+  submittingToNetwork: 'Submitting to Stellar network…',
+  submittedWaiting: 'Submitted — waiting for confirmation…',
+  paymentIssue: 'Payment issue — merchant has been notified.',
+  payWithButton: 'Pay', // used in "Pay {amount} {asset}" button
+  payButtonHint: 'Your wallet will ask you to review and approve the transaction.',
+  walletIntro: 'Connect your Stellar wallet to pay directly in this page. Supports Freighter, Lobstr, xBull, Albedo, Hana and more.',
+  scanQrLabel: 'Scan with any SEP-0007 wallet',
+  openInWallet: 'Open in Stellar Wallet App',
+  paid: '✅ Paid',
+};
+
 // ─── CSS ──────────────────────────────────────────────────────────────────────
 
 const STYLES = `
@@ -286,6 +317,49 @@ const STYLES = `
     vertical-align: middle;
     margin-right: 6px;
   }
+
+  /* ── Dark theme ─────────────────────────────────────────────────── */
+  .sf-theme-dark .sf-modal {
+    background: #1e1e2e;
+    color: #cdd6f4;
+  }
+  .sf-theme-dark .sf-modal h2 { color: #cdd6f4; }
+  .sf-theme-dark .sf-modal-subtitle { color: #a6adc8; }
+  .sf-theme-dark .sf-modal-close { color: #a6adc8; }
+  .sf-theme-dark .sf-modal-close:hover { background: #313244; }
+  .sf-theme-dark .sf-amount-block { background: #313244; }
+  .sf-theme-dark .sf-amount-crypto { color: #cdd6f4; }
+  .sf-theme-dark .sf-amount-fiat { color: #a6adc8; }
+  .sf-theme-dark .sf-tabs { border-bottom-color: #45475a; }
+  .sf-theme-dark .sf-tab { color: #a6adc8; }
+  .sf-theme-dark .sf-tab.active { color: #cdd6f4; border-bottom-color: #cdd6f4; }
+  .sf-theme-dark .sf-tab:hover { color: #cdd6f4; }
+  .sf-theme-dark .sf-status.pending { background: #2d2b1e; color: #f9e2af; }
+  .sf-theme-dark .sf-status.paid { background: #1e2b22; color: #a6e3a1; }
+  .sf-theme-dark .sf-status.review_required,
+  .sf-theme-dark .sf-status.underpayment,
+  .sf-theme-dark .sf-status.wrong_asset { background: #2b1e1e; color: #f38ba8; }
+  .sf-theme-dark .sf-status.expired { background: #26273a; color: #a6adc8; }
+  .sf-theme-dark .sf-status.submitting { background: #1e2535; color: #89b4fa; }
+  .sf-theme-dark .sf-error { background: #2b1e1e; color: #f38ba8; }
+  .sf-theme-dark .sf-loader { color: #a6adc8; }
+  .sf-theme-dark .sf-spinner { border-color: #45475a; border-top-color: #cdd6f4; }
+  .sf-theme-dark .sf-qr-wrap img { border-color: #45475a; }
+  .sf-theme-dark .sf-qr-label { color: #a6adc8; }
+  .sf-theme-dark .sf-pay-hint { color: #a6adc8; }
+  .sf-theme-dark .sf-wallet-intro { color: #a6adc8; }
+  .sf-theme-dark .sf-wallet-addr { color: #a6e3a1; }
+  .sf-theme-dark .sf-wallet-connected { background: #1e2b22; border-color: #40a060; }
+
+  /* ── Reduced motion ─────────────────────────────────────────────── */
+  @media (prefers-reduced-motion: reduce) {
+    .sf-spinner { animation: none; }
+    .sf-btn,
+    .sf-pay-btn,
+    .sf-modal-close,
+    .sf-tab,
+    .sf-deeplink { transition: none; }
+  }
 `;
 
 // ─── Utilities ─────────────────────────────────────────────────────────────────
@@ -352,14 +426,46 @@ class StellarFlowWidget {
     this.isOpening = false;
   }
 
+  /**
+   * Merge the widget's default strings with any overrides from data-strings.
+   * Returns a new object; never mutates WIDGET_STRINGS.
+   */
+  _resolveStrings() {
+    const raw = this.config.stringsRaw;
+    if (!raw) return WIDGET_STRINGS;
+    let overrides;
+    try {
+      overrides = JSON.parse(raw);
+      if (typeof overrides !== 'object' || overrides === null || Array.isArray(overrides)) {
+        throw new TypeError('data-strings must be a JSON object');
+      }
+    } catch (e) {
+      console.error('[StellarFlow] data-strings contains invalid JSON — using defaults.', e);
+      return WIDGET_STRINGS;
+    }
+    // Merge: unknown keys are ignored (only WIDGET_STRINGS keys are used)
+    const merged = { ...WIDGET_STRINGS };
+    for (const key of Object.keys(WIDGET_STRINGS)) {
+      if (key in overrides && typeof overrides[key] === 'string') {
+        merged[key] = overrides[key];
+      }
+    }
+    return merged;
+  }
+
   render() {
+    const strings = this._resolveStrings();
     const btn = document.createElement('button');
     btn.className = 'sf-btn';
-    btn.innerHTML = `${STELLAR_ICON} Pay with Stellar`;
+    btn.innerHTML = `${STELLAR_ICON} ${strings.triggerLabel}`;
     btn.addEventListener('click', () => this.open());
     this.container.innerHTML = '';
     this.container.appendChild(btn);
     this.button = btn;
+    // Apply theme class to the button's container element
+    if (this.config.theme === 'dark') {
+      this.container.classList.add('sf-theme-dark');
+    }
   }
 
   async open() {
@@ -368,8 +474,9 @@ class StellarFlowWidget {
     if (this.isOpening) return;
     this.isOpening = true;
 
+    const strings = this._resolveStrings();
     this.button.disabled = true;
-    this.showModal(`<div class="sf-loader"><span class="sf-spinner" aria-hidden="true"></span>Preparing checkout…</div>`);
+    this.showModal(`<div class="sf-loader"><span class="sf-spinner" aria-hidden="true"></span>${strings.preparingCheckout}</div>`);
 
     try {
       // Fetch network info and create session in parallel
@@ -422,6 +529,7 @@ class StellarFlowWidget {
     const payBtn = this.modal.querySelector('.sf-pay-btn');
     if (!indicator) return;
 
+    const strings = this._resolveStrings();
     if (address) {
       indicator.innerHTML = `
         <div class="sf-wallet-connected">
@@ -431,7 +539,7 @@ class StellarFlowWidget {
       `;
       if (payBtn) payBtn.disabled = false;
     } else {
-      indicator.innerHTML = `<p class="sf-wallet-intro">Connect your Stellar wallet to pay directly in this page. Supports Freighter, Lobstr, xBull, Albedo, Hana and more.</p>`;
+      indicator.innerHTML = `<p class="sf-wallet-intro">${strings.walletIntro}</p>`;
       if (payBtn) payBtn.disabled = true;
     }
   }
@@ -440,6 +548,7 @@ class StellarFlowWidget {
 
   renderPaymentUI() {
     const { quote, payment, orderId } = this.sessionData;
+    const strings = this._resolveStrings();
 
     const html = `
       <h2>Pay with Stellar</h2>
@@ -462,26 +571,26 @@ class StellarFlowWidget {
       <div class="sf-tab-panel active" role="tabpanel" id="sf-tab-wallet-${orderId}" aria-labelledby="sf-tab-btn-wallet-${orderId}">
         <div class="sf-wallet-section">
           <div class="sf-wallet-indicator">
-            <p class="sf-wallet-intro">Connect your Stellar wallet to pay directly in this page. Supports Freighter, Lobstr, xBull, Albedo, Hana and more.</p>
+            <p class="sf-wallet-intro">${strings.walletIntro}</p>
           </div>
           <div class="sf-kit-btn-wrapper" id="sf-kit-btn-${orderId}"></div>
           <button class="sf-pay-btn" id="sf-pay-btn-${orderId}" disabled>
-            Pay ${quote.cryptoAmount} ${quote.assetCode}
+            ${strings.payWithButton} ${quote.cryptoAmount} ${quote.assetCode}
           </button>
-          <p class="sf-pay-hint">Your wallet will ask you to review and approve the transaction.</p>
+          <p class="sf-pay-hint">${strings.payButtonHint}</p>
         </div>
       </div>
 
       <div class="sf-tab-panel" role="tabpanel" id="sf-tab-qr-${orderId}" aria-labelledby="sf-tab-btn-qr-${orderId}">
         <div class="sf-qr-wrap">
           <img src="${payment.qrDataUrl}" alt="Stellar payment QR code" />
-          <div class="sf-qr-label">Scan with any SEP-0007 wallet</div>
+          <div class="sf-qr-label">${strings.scanQrLabel}</div>
         </div>
-        <a class="sf-deeplink" href="${payment.sep0007Uri}">Open in Stellar Wallet App</a>
+        <a class="sf-deeplink" href="${payment.sep0007Uri}">${strings.openInWallet}</a>
       </div>
 
       <div class="sf-status pending" id="sf-status-${orderId}" aria-live="polite" aria-atomic="true">
-        <span class="sf-spinner" aria-hidden="true"></span>Waiting for payment…
+        <span class="sf-spinner" aria-hidden="true"></span>${strings.waitingForPayment}
       </div>
     `;
 
@@ -561,12 +670,13 @@ class StellarFlowWidget {
     const { orderId } = this.sessionData;
     const payBtn = document.getElementById(`sf-pay-btn-${orderId}`);
     const statusEl = document.getElementById(`sf-status-${orderId}`);
+    const strings = this._resolveStrings();
 
     if (payBtn) payBtn.disabled = true;
 
     try {
       // 1. Build the unsigned transaction on the server
-      this.setStatus(statusEl, 'submitting', `<span class="sf-spinner" aria-hidden="true"></span>Building transaction…`);
+      this.setStatus(statusEl, 'submitting', `<span class="sf-spinner" aria-hidden="true"></span>${strings.buildingTransaction}`);
 
       const { txXdr, networkPassphrase } = await apiFetch(
         `${this.config.apiUrl}/api/checkout/${orderId}/tx`,
@@ -575,7 +685,7 @@ class StellarFlowWidget {
       );
 
       // 2. Ask the customer to sign via the kit
-      this.setStatus(statusEl, 'submitting', `<span class="sf-spinner" aria-hidden="true"></span>Check your wallet to approve…`);
+      this.setStatus(statusEl, 'submitting', `<span class="sf-spinner" aria-hidden="true"></span>${strings.checkYourWallet}`);
 
       const { signedTxXdr } = await StellarWalletsKit.signTransaction(txXdr, {
         networkPassphrase,
@@ -583,7 +693,7 @@ class StellarFlowWidget {
       });
 
       // 3. Submit the signed transaction
-      this.setStatus(statusEl, 'submitting', `<span class="sf-spinner" aria-hidden="true"></span>Submitting to Stellar network…`);
+      this.setStatus(statusEl, 'submitting', `<span class="sf-spinner" aria-hidden="true"></span>${strings.submittingToNetwork}`);
 
       await apiFetch(
         `${this.config.apiUrl}/api/checkout/${orderId}/submit`,
@@ -592,7 +702,7 @@ class StellarFlowWidget {
       );
 
       // 4. Polling will pick up the confirmation via the Horizon SSE listener
-      this.setStatus(statusEl, 'pending', `<span class="sf-spinner" aria-hidden="true"></span>Submitted — waiting for confirmation…`);
+      this.setStatus(statusEl, 'pending', `<span class="sf-spinner" aria-hidden="true"></span>${strings.submittedWaiting}`);
 
     } catch (err) {
       // User rejected signing — put the button back
@@ -602,7 +712,7 @@ class StellarFlowWidget {
         err.message.toLowerCase().includes('denied') ||
         err.message.toLowerCase().includes('user')
       ) {
-        this.setStatus(statusEl, 'pending', `<span class="sf-spinner"></span>Waiting for payment…`);
+        this.setStatus(statusEl, 'pending', `<span class="sf-spinner"></span>${strings.waitingForPayment}`);
         if (payBtn) payBtn.disabled = false;
       } else {
         this.setStatus(statusEl, 'review_required', `❌ ${err.message}`);
@@ -645,7 +755,8 @@ class StellarFlowWidget {
         consecutiveFailures += 1;
         if (consecutiveFailures < MAX_CONSECUTIVE_FAILURES) return;
         this.stopPolling();
-        const message = 'Connection lost — close this window and try again.';
+        const strings = this._resolveStrings();
+        const message = strings.connectionLost;
         const statusEl = document.getElementById(`sf-status-${orderId}`);
         // Reuse the existing review_required styling so the terminal
         // connection state reads like the other attention-requiring states.
@@ -661,6 +772,7 @@ class StellarFlowWidget {
     const statusEl = document.getElementById(`sf-status-${orderId}`);
     if (!statusEl) return;
 
+    const strings = this._resolveStrings();
     switch (status) {
       case 'paid':
       case 'overpaid':
@@ -670,12 +782,12 @@ class StellarFlowWidget {
           statusEl,
           'paid',
           status === 'overpaid'
-            ? '✅ Payment confirmed. Overpayment detected — merchant will reconcile.'
-            : '✅ Payment confirmed! Thank you.',
+            ? `✅ ${strings.overpaidConfirmed}`
+            : `✅ ${strings.paymentConfirmed}`,
         );
         this.stopPolling();
         this.stopExpiryCountdown();
-        if (this.button) { this.button.textContent = '✅ Paid'; this.button.disabled = true; }
+        if (this.button) { this.button.textContent = strings.paid; this.button.disabled = true; }
         this.container.dispatchEvent(new CustomEvent('stellarflow:paid', {
           bubbles: true, detail: { orderId },
         }));
@@ -688,7 +800,7 @@ class StellarFlowWidget {
       case 'review_required':
       case 'underpayment':
       case 'wrong_asset':
-        this.setStatus(statusEl, 'review_required', '⚠️ Payment issue — merchant has been notified.');
+        this.setStatus(statusEl, 'review_required', `⚠️ ${strings.paymentIssue}`);
         this.stopPolling();
         this.container.dispatchEvent(new CustomEvent('stellarflow:review', {
           bubbles: true, detail: { orderId, status },
@@ -696,7 +808,7 @@ class StellarFlowWidget {
         break;
 
       case 'expired':
-        this.setStatus(statusEl, 'expired', '⏰ Quote expired. Please start over for a fresh price.');
+        this.setStatus(statusEl, 'expired', `⏰ ${strings.quoteExpired}`);
         this.stopPolling();
         this.stopExpiryCountdown();
         this.container.dispatchEvent(new CustomEvent('stellarflow:expired', {
@@ -749,6 +861,10 @@ class StellarFlowWidget {
       }
     });
     document.body.appendChild(backdrop);
+    // Apply dark theme when configured
+    if (this.config.theme === 'dark') {
+      backdrop.classList.add('sf-theme-dark');
+    }
     // Move focus into the dialog so keyboard users start inside it (WCAG 2.1 SC 2.1.2)
     const closeBtn = backdrop.querySelector('.sf-modal-close');
     if (closeBtn) closeBtn.focus();
@@ -876,6 +992,8 @@ function init(selector) {
       fiatAmount: el.dataset.fiatAmount || '0',
       asset: el.dataset.asset || 'XLM',
       label: el.dataset.label || '',
+      stringsRaw: el.dataset.strings || null,
+      theme: el.dataset.theme === 'dark' ? 'dark' : 'light',
     };
     if (!config.apiUrl) {
       console.error('[StellarFlow] data-api-url is required on', el);

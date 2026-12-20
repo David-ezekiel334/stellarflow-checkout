@@ -432,9 +432,20 @@ the generated QR code.
   data-fiat-amount="9.99"
   data-asset="XLM"
   data-label="Digital Download Pack"
+  data-theme="light"
+  data-strings='{"triggerLabel":"Pagar con Stellar"}'
 ></div>
 <script>StellarFlow.init();</script>
 ```
+
+| Attribute | Required | Description |
+|---|---|---|
+| `data-api-url` | ✅ | Base URL of your StellarFlow server. |
+| `data-fiat-amount` | ✅ | Fiat amount to charge (e.g. `"9.99"`). |
+| `data-asset` | — | `"XLM"` (default) or `"USDC"`. |
+| `data-label` | — | Human-readable label shown in the checkout modal. |
+| `data-theme` | — | `"light"` (default) or `"dark"` — dark palette for dark storefronts. |
+| `data-strings` | — | JSON object of string overrides. Keys match the exported `WIDGET_STRINGS` constant. Unknown keys are ignored; invalid JSON falls back to English defaults and logs one `console.error`. |
 
 Listen for payment events:
 

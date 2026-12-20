@@ -12,6 +12,19 @@ checklist.
 
 ## [Unreleased]
 
+### 2025-07-15 — feat/widget-theme-strings-motion-130
+
+**Changes:**
+- `packages/widget/src/widget.js`: exported `WIDGET_STRINGS` constant with stable English-string keys; `_resolveStrings()` merges defaults with `data-strings` overrides (invalid JSON → `console.error` + fallback; unknown keys ignored); all customer-visible strings rendered via `_resolveStrings()`. Added `data-theme="dark"` support: `sf-theme-dark` class applied to the container on `render()` and to the modal backdrop on `showModal()`. CSS gains a full dark-palette block under `.sf-theme-dark` and a `@media (prefers-reduced-motion: reduce)` block setting spinner animation and all transitions to `none`.
+- `packages/widget/src/__tests__/widget.test.js`: added test suites for `data-theme` (dark class applied; light default unchanged; `init()` reads the attribute), `data-strings` (override renders; unknown keys ignored; invalid JSON logs once and falls back), and reduced-motion (injected `<style>` contains the `prefers-reduced-motion` rule).
+- `README.md`: "Embed the widget" section documents `data-theme` and `data-strings` attributes with a table and example.
+- `docs/claims-audit.md`: added VERIFIED rows for the new capabilities.
+- `CHANGELOG.md`: this entry.
+
+**Why:** Issue #130 — every customer-visible string was a hard-coded English literal; the modal palette was fixed to light backgrounds; animations fired unconditionally with no respect for the OS reduced-motion preference.
+
+closes #130
+
 ### 2025-07-15 — fix/widget-expiry-event-129
 
 **Changes:**
