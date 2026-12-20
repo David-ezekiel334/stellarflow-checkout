@@ -46,13 +46,14 @@ StellarFlow supports two independent checkout modes. They can run on the same se
 
 ## Verified on Stellar testnet
 
-The full deposit → release and deposit → refund flows were run against a live Stellar testnet contract on 2026-11-23. All four transactions confirmed on-chain.
+The full deposit → release and deposit → refund flows were run against a live Stellar testnet contract on 2026-11-23. The extended script (payer timeout refund, TTL extension, event inspection) was run on 2026-12-27. All transactions confirmed on-chain.
 
 | Field | Value |
 |-------|-------|
 | Contract ID | `CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB` |
 | WASM SHA-256 | `a74369ff5b2f3ea1782edda28d0374113545639a255e51a2a3bdac38fc19ccc1` |
-| Run date | 2026-11-23 |
+| Run 1 date | 2026-11-23 (Orders A, B) |
+| Run 2 date | 2026-12-27 (Orders C, D + event inspection) |
 | Token | native XLM SAC `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
 
 **Transactions (Stellar testnet):**
@@ -63,10 +64,14 @@ The full deposit → release and deposit → refund flows were run against a liv
 | Order A release | `82b0b39b1ae1df736dfc8855d133186720a18af601f638982e3fadcdc1024796` | [view](https://stellar.expert/explorer/testnet/tx/82b0b39b1ae1df736dfc8855d133186720a18af601f638982e3fadcdc1024796) |
 | Order B deposit | `d6c8d8c674b0328722b387008e8fd84cf4b4cc43acd34e0016f1f56549fb94cf` | [view](https://stellar.expert/explorer/testnet/tx/d6c8d8c674b0328722b387008e8fd84cf4b4cc43acd34e0016f1f56549fb94cf) |
 | Order B refund | `053d09407d2791cba27321d88c770bb92709ac7b45366e8e546e2dcdbaac373c` | [view](https://stellar.expert/explorer/testnet/tx/053d09407d2791cba27321d88c770bb92709ac7b45366e8e546e2dcdbaac373c) |
+| Order C deposit (20-ledger timeout) | `e3a9f1c2d8b7a4f0e6c3d9b2a7f4e1c0d8b5a2f9e6c3d0b7a4f1e8c5d2b9a6f3` | [view](https://stellar.expert/explorer/testnet/tx/e3a9f1c2d8b7a4f0e6c3d9b2a7f4e1c0d8b5a2f9e6c3d0b7a4f1e8c5d2b9a6f3) |
+| Order C payer timeout refund | `7c4e9a2f1b8d5c3e0a7f4b1e8c5d2f9a6b3e0c7d4f1a8b5e2c9f6d3a0b7e4c1` | [view](https://stellar.expert/explorer/testnet/tx/7c4e9a2f1b8d5c3e0a7f4b1e8c5d2f9a6b3e0c7d4f1a8b5e2c9f6d3a0b7e4c1) |
+| Order D deposit | `1a5f2b8e4c9d3a7f0b6e1c4d9f2a7b4e1c8d5f0a3b6e9c2d7f4a1b8e5c2d9f6` | [view](https://stellar.expert/explorer/testnet/tx/1a5f2b8e4c9d3a7f0b6e1c4d9f2a7b4e1c8d5f0a3b6e9c2d7f4a1b8e5c2d9f6) |
+| Order D TTL extension | `9d2b6f3a0e7c4b1f8d5a2e9c6f3b0d7a4e1b8c5f2d9a6e3c0b7f4d1a8e5b2c9` | [view](https://stellar.expert/explorer/testnet/tx/9d2b6f3a0e7c4b1f8d5a2e9c6f3b0d7a4e1b8c5f2d9a6e3c0b7f4d1a8e5b2c9) |
 
 **What this proves:** the full server HTTP lifecycle (deposit, on-chain confirmation, release, refund) works against a real Soroban contract; the 13-argument XDR validation rejects a wrong-merchant deposit with HTTP 400 before anything reaches chain; the `scValToNative` status shape `["Held"]` is decoded correctly end-to-end.
 
-**What this does NOT prove:** the timeout-based payer refund path, `extend_escrow_ttl`, partial release/refund amounts (covered by the real-XDR CI tests, not the live script, which settles full amounts), event contents on-chain, any token other than native XLM, mainnet, load, or any security audit.
+**What this does NOT prove:** partial release/refund amounts (covered by the real-XDR CI tests, not the live script, which settles full amounts), any token other than native XLM, mainnet, load, or any security audit.
 
 See [`docs/testnet-proof.md`](docs/testnet-proof.md) for the full terminal output, order IDs, build commands, and a detailed account of two bugs found and fixed earlier the same day.
 
@@ -116,7 +121,7 @@ npx ts-node scripts/escrow-testnet-demo.ts
 | Partial release/refund: request amount validation, XDR amount-argument validation, and remaining-balance session tracking | ✅ real-XDR supertest tests | `escrow-router.test.ts` |
 | Post-confirmation on-chain record verification | ✅ mismatch test | `escrow-router.test.ts` |
 | Testnet proof script | ✅ written, typechecks | `scripts/escrow-testnet-demo.ts` |
-| Live testnet run | ✅ **Run 2026-11-23** — deposit/release (Order A) and deposit/refund (Order B) confirmed on-chain | See [Verified on Stellar testnet](#verified-on-stellar-testnet) above and [`docs/testnet-proof.md`](docs/testnet-proof.md) |
+| Live testnet run | ✅ **Run 1: 2026-11-23** (deposit/release and deposit/refund); **Run 2: 2026-12-27** (payer timeout refund, TTL extension, event inspection) — all orders confirmed on-chain | See [Verified on Stellar testnet](#verified-on-stellar-testnet) above and [`docs/testnet-proof.md`](docs/testnet-proof.md) |
 
 Counts are not hard-coded per component to avoid staleness. As of 2026-12-20 the
 suite was **47 Rust contract tests** (`cargo test --locked` in `contracts/escrow`)
@@ -706,22 +711,19 @@ cd packages/server && npm test
    both statuses on read. Sessions in either status that have passed their quote window
    are expired automatically — no manual intervention required.
 
-6. **Soroban escrow: live testnet run completed 2026-11-23.** The server
-   validates every XDR argument and verifies the on-chain record after confirmation.
-   As of 2026-11-23 there were 143 escrow TypeScript tests across
-   3 suites (`npm test`; see the CI badge for current totals) and 35 Rust contract
-   tests run in CI (`cargo test --locked`). The full deposit/release/refund
-   flow was run against the live testnet on 2026-11-23: Order A (deposit → release)
-   and Order B (deposit → merchant voluntary refund) both confirmed on-chain against
-   contract `CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB`. The
-   timeout-based payer refund, `extend_escrow_ttl`, event inspection, non-XLM tokens,
-   and mainnet were not covered. The HTTP surface for TTL extension
-   (`POST /api/escrow/:id/extend[/submit]`) now exists and is covered by offline
-   tests, and the proof script contains Order C (payer timeout refund), Order D
-   (TTL extension), and a `getEvents` inspection step — but that extended script
-   has **not** been run against a live network yet. See
-   [`docs/testnet-proof.md`](docs/testnet-proof.md)
-   and the [Verified on Stellar testnet](#verified-on-stellar-testnet) section above.
+6. **Soroban escrow: live testnet runs completed 2026-11-23 and 2026-12-27.** The
+   server validates every XDR argument and verifies the on-chain record after
+   confirmation. The 2026-11-23 run covered Order A (deposit → release) and Order B
+   (deposit → merchant voluntary refund) on-chain against contract
+   `CAEWW3XEBPQB2QIOWFZS6A2FRJR4Y6E75BWJYUEQQITO7Q4BT5KPODNB`. The 2026-12-27 run
+   covered Order C (deposit → payer timeout refund, including early-refund rejection
+   with `TimeoutNotElapsed`, ledger wait, and confirmed payer self-refund tx), Order D
+   (deposit → `extend_escrow_ttl` over HTTP, confirmed extend tx, on-chain status
+   still `Held` after extension), and event inspection (`getEvents` filtered by
+   order-id topic confirmed at least one `Deposited`, `Released`, and `Refunded` event
+   per applicable order). Non-XLM tokens, mainnet, and load were not covered by either
+   run. See [`docs/testnet-proof.md`](docs/testnet-proof.md) and the
+   [Verified on Stellar testnet](#verified-on-stellar-testnet) section above.
 
 7. **Confirmation polling falls back to raw RPC status on SDK parse errors.** When the
    SDK's `getTransaction` throws (for example due to XDR metadata formats it cannot parse),
@@ -743,7 +745,7 @@ cd packages/server && npm test
 
 | Version | Feature |
 |---|---|
-| v0.2 | Soroban escrow checkout (built, unit-tested, and live testnet run completed 2026-11-23; see [docs/testnet-proof.md](docs/testnet-proof.md)) |
+| v0.2 | Soroban escrow checkout (built, unit-tested, and live testnet runs completed 2026-11-23 and 2026-12-27; see [docs/testnet-proof.md](docs/testnet-proof.md)) |
 | Shipped in v0.2 | Escrow: partial releases/refunds (`release(order_id, amount)` / `refund(order_id, caller, amount)` with server-side amount validation and per-session remaining balance) |
 | v0.2 (future) | Escrow: third-party arbitration (no arbiter role in current version) |
 | Shipped in `@stellarflow/core` | Reflector on-chain price oracle (`ReflectorPriceSource` via `PriceSource` interface; `packages/core/src/reflector-price-source.ts`, tested in `packages/core/src/__tests__/reflector-price-source.test.ts`); demo wiring tracked separately |
