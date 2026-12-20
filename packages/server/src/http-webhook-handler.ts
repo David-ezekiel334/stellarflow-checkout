@@ -22,7 +22,7 @@
  * fetchImpl is injectable so tests can intercept delivery without live network.
  */
 
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { WebhookEvent, WebhookHandler } from './session-manager';
 
 export interface HttpWebhookHandlerOptions {
@@ -49,6 +49,41 @@ export interface HttpWebhookHandlerOptions {
  */
 export function computeSignature(secret: string, body: string): string {
   return createHmac('sha256', secret).update(body, 'utf8').digest('hex');
+}
+
+/**
+ * Verify an X-StellarFlow-Signature header value against the raw request body.
+ *
+ * Returns true only when:
+ *   - `signatureHeader` is present and starts with the "sha256=" prefix, and
+ *   - the HMAC-SHA256 of `rawBody` using `secret` matches the digest in the
+ *     header, compared with `timingSafeEqual` to prevent timing-oracle attacks.
+ *
+ * Length mismatches are handled safely: when the two buffers differ in length
+ * the function returns false without calling `timingSafeEqual` (which would
+ * throw on unequal-length inputs).
+ *
+ * @param secret         The shared HMAC secret — must match the value passed
+ *                       to `createHttpWebhookHandler`.
+ * @param rawBody        The unmodified request body bytes, as a Buffer or the
+ *                       UTF-8 string read from the socket before JSON parsing.
+ *                       Re-serialising a parsed object may change whitespace
+ *                       and produce a different digest.
+ * @param signatureHeader The full value of the X-StellarFlow-Signature header,
+ *                       e.g. "sha256=abc123…".
+ */
+export function verifyWebhookSignature(
+  secret: string,
+  rawBody: Buffer | string,
+  signatureHeader: string | undefined,
+): boolean {
+  if (!signatureHeader || !signatureHeader.startsWith('sha256=')) return false;
+  const bodyStr = typeof rawBody === 'string' ? rawBody : rawBody.toString('utf8');
+  const expected = `sha256=${computeSignature(secret, bodyStr)}`;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(signatureHeader, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
 }
 
 /** JSON.stringify replacer: BigInt values become decimal strings. */

@@ -135,27 +135,19 @@ Every POST request includes an `X-StellarFlow-Signature: sha256=<hex>` header co
 over the exact JSON body bytes. Merchants should verify this header before processing the
 event.
 
-**Merchant verification snippet (Node.js):**
+**Verification helper (recommended):**
+
+`@stellarflow/server` exports `verifyWebhookSignature(secret, rawBody, signatureHeader)`
+which handles the `sha256=` prefix check, the `timingSafeEqual` comparison, and the
+length-mismatch guard safely. Import it instead of copying the snippet:
 
 ```typescript
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { verifyWebhookSignature } from '@stellarflow/server';
 
-function verifyWebhookSignature(
-  rawBody: Buffer | string,
-  signatureHeader: string,
-  secret: string,
-): boolean {
-  const body = typeof rawBody === 'string' ? rawBody : rawBody.toString('utf8');
-  const expected = `sha256=${createHmac('sha256', secret).update(body, 'utf8').digest('hex')}`;
-  const a = Buffer.from(expected, 'utf8');
-  const b = Buffer.from(signatureHeader, 'utf8');
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
-// Express example — use express.raw() to get the raw body bytes:
+// Express — use express.raw() to get the raw body bytes BEFORE JSON parsing.
 app.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => {
   const sig = req.headers['x-stellarflow-signature'] as string;
-  if (!verifyWebhookSignature(req.body, sig, process.env.WEBHOOK_SECRET!)) {
+  if (!verifyWebhookSignature(process.env.WEBHOOK_SECRET!, req.body, sig)) {
     res.status(401).send('Invalid signature');
     return;
   }
@@ -165,11 +157,16 @@ app.post('/webhook', express.raw({ type: 'application/json' }), (req, res) => {
 });
 ```
 
+A complete Express receiver with signature verification, deduplication via
+`X-StellarFlow-Delivery-Id`, and typed event handling is in
+[`docs/examples/webhook-receiver/`](../docs/examples/webhook-receiver/).
+
 **Key points:**
 - Use `express.raw()` (not `express.json()`) so the body is available as a `Buffer`
   before JSON parsing; re-serialising a parsed object may change whitespace and invalidate
   the signature.
-- Use `timingSafeEqual` for the final comparison to prevent timing-oracle attacks.
+- `verifyWebhookSignature` uses `timingSafeEqual` for the final comparison to prevent
+  timing-oracle attacks, and returns `false` safely for missing or malformed headers.
 - The `WEBHOOK_SECRET` must match the secret passed to `createHttpWebhookHandler()` on
   the server side. See `packages/demo/.env.example` for configuration.
 - Each delivery attempt for the same event carries the same `X-StellarFlow-Delivery-Id`

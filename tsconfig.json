@@ -5,6 +5,7 @@
     { "path": "./packages/server" }, 
     { "path": "./packages/demo" },
     { "path": "./packages/react" },
-    { "path": "./docs/examples/server-side" }
+    { "path": "./docs/examples/server-side" },
+    { "path": "./docs/examples/webhook-receiver" }
   ]
 }

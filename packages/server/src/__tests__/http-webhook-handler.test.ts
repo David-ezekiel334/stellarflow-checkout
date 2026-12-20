@@ -1,7 +1,8 @@
 /**
  * http-webhook-handler.test.ts
  *
- * Tests for createHttpWebhookHandler() and computeSignature().
+ * Tests for createHttpWebhookHandler(), computeSignature(), and
+ * verifyWebhookSignature().
  *
  * All HTTP calls are intercepted via an injected fake fetch — no live network
  * calls are made. The tests verify:
@@ -9,10 +10,11 @@
  *   2. The X-StellarFlow-Signature header is sha256=<correct-hex>.
  *   3. Delivery errors (non-2xx, network throw) do not propagate into the caller.
  *   4. AbortController timeout fires when fetchImpl never resolves.
+ *   5. verifyWebhookSignature covers the full acceptance-criteria matrix.
  */
 
 import { createHmac } from 'node:crypto';
-import { createHttpWebhookHandler, computeSignature } from '../http-webhook-handler';
+import { createHttpWebhookHandler, computeSignature, verifyWebhookSignature } from '../http-webhook-handler';
 import type { WebhookEvent } from '../session-manager';
 import type { CheckoutSession } from '@stellarflow/core';
 
@@ -341,5 +343,70 @@ describe('createHttpWebhookHandler — retry behaviour', () => {
     expect(fakeFetch).toHaveBeenCalledTimes(2);
     expect(consoleSpy).not.toHaveBeenCalled();
     consoleSpy.mockRestore();
+  });
+});
+
+// ─── verifyWebhookSignature ───────────────────────────────────────────────────
+
+describe('verifyWebhookSignature', () => {
+  const SECRET = 'my-webhook-secret';
+  const BODY = '{"type":"payment.confirmed","session":{"orderId":"1"}}';
+
+  function makeHeader(secret = SECRET, body = BODY): string {
+    return `sha256=${computeSignature(secret, body)}`;
+  }
+
+  it('returns true for a valid signature', () => {
+    expect(verifyWebhookSignature(SECRET, BODY, makeHeader())).toBe(true);
+  });
+
+  it('returns true when rawBody is a Buffer', () => {
+    expect(verifyWebhookSignature(SECRET, Buffer.from(BODY, 'utf8'), makeHeader())).toBe(true);
+  });
+
+  it('returns false when the body has been tampered', () => {
+    const tampered = BODY.replace('payment.confirmed', 'payment.review_required');
+    expect(verifyWebhookSignature(SECRET, tampered, makeHeader())).toBe(false);
+  });
+
+  it('returns false when the wrong secret is used for verification', () => {
+    const header = makeHeader('wrong-secret');
+    expect(verifyWebhookSignature(SECRET, BODY, header)).toBe(false);
+  });
+
+  it('returns false when the signature header is undefined', () => {
+    expect(verifyWebhookSignature(SECRET, BODY, undefined)).toBe(false);
+  });
+
+  it('returns false when the signature header is an empty string', () => {
+    expect(verifyWebhookSignature(SECRET, BODY, '')).toBe(false);
+  });
+
+  it('returns false when the header lacks the sha256= prefix', () => {
+    // Strip the prefix so it looks like a bare hex digest
+    const bare = makeHeader().replace('sha256=', '');
+    expect(verifyWebhookSignature(SECRET, BODY, bare)).toBe(false);
+  });
+
+  it('returns false for a wrong-length digest (even with the sha256= prefix)', () => {
+    // A truncated digest is a different length → length-mismatch guard fires.
+    const truncated = 'sha256=abc123';
+    expect(verifyWebhookSignature(SECRET, BODY, truncated)).toBe(false);
+  });
+
+  it('round-trip: sign with computeSignature and verify with verifyWebhookSignature', () => {
+    // This exercises the full round-trip the issue requires.
+    const handler = createHttpWebhookHandler({
+      url: 'https://example.com/webhook',
+      secret: SECRET,
+      retryDelaysMs: [],
+      fetchImpl: jest.fn().mockResolvedValue({ ok: true, status: 200, statusText: 'OK' } as unknown as Response),
+    });
+    void handler; // handler existence proves createHttpWebhookHandler compiled
+
+    const body = JSON.stringify({ type: 'payment.confirmed', orderId: '42' });
+    const header = `sha256=${computeSignature(SECRET, body)}`;
+    expect(verifyWebhookSignature(SECRET, body, header)).toBe(true);
+    expect(verifyWebhookSignature('other-secret', body, header)).toBe(false);
   });
 });
