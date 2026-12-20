@@ -3,6 +3,34 @@
   "version": "0.2.0",
   "description": "Vanilla JS embeddable payment widget for StellarFlow Checkout",
   "main": "dist/stellarflow-widget.js",
+  "files": [
+    "dist/stellarflow-widget.js",
+    "dist/stellarflow-widget.manifest.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/joshuaodoh122-hub/stellarflow-checkout.git",
+    "directory": "packages/widget"
+  },
+  "homepage": "https://github.com/joshuaodoh122-hub/stellarflow-checkout#readme",
+  "bugs": {
+    "url": "https://github.com/joshuaodoh122-hub/stellarflow-checkout/issues"
+  },
+  "keywords": [
+    "stellar",
+    "payments",
+    "checkout",
+    "widget",
+    "embed",
+    "non-custodial",
+    "xlm",
+    "usdc"
+  ],
   "scripts": {
     "build": "node scripts/build.js",
     "postbuild": "cp dist/stellarflow-widget.js ../demo/public/stellarflow-widget.js && echo '📋 Copied to demo/public/'",

@@ -138,6 +138,53 @@ The memo-matching logic in `core/src/memo-matcher.ts` must maintain high test co
 - [ ] `bash scripts/check_claims.sh` passes (or new claims in `docs/claims-audit.md` have
       been added for any new behavioural claim introduced by this PR)
 
+## Release checklist
+
+Publishing is a manual maintainer action performed outside CI. No workflow
+credentials are needed and no CI step ever publishes anything.
+
+When preparing a release for one or more packages:
+
+1. **Bump versions.** Update `version` in each changed package's `package.json`.
+   Keep all published packages on the same version string (they are released
+   together as a set). Do not change the root `package.json` version.
+
+2. **Write a changelog entry.** Add a dated `### YYYY-MM-DD — release vX.Y.Z`
+   section under `## [Unreleased]` in `CHANGELOG.md` listing what changed and
+   why, following the format used by other entries in that file.
+
+3. **Build.** From the repository root:
+   ```bash
+   npm run build
+   ```
+
+4. **Verify the archive contents locally.** From the repository root:
+   ```bash
+   bash scripts/check_pack_contents.sh
+   ```
+   This runs `npm pack --dry-run` for `@stellarflow/core`, `@stellarflow/server`,
+   `@stellarflow/widget`, and `@stellarflow/react`, and fails if any declared
+   `files` entry is absent from the archive or if the widget archive contains its
+   `scripts/` build directory. Fix any failures before proceeding.
+
+5. **Open a PR and merge.** The CI `Pack dry-run contents check` step runs the
+   same script automatically. All existing checks (`lint`, `typecheck`, `test`,
+   `build`, `verify:sri`, `check_claims`) must also pass.
+
+6. **Publish from the workspace.** After the PR merges, a maintainer runs:
+   ```bash
+   cd packages/<name> && npm publish
+   ```
+   for each changed package, or from the root with the `--workspace` flag:
+   ```bash
+   npm publish --workspace packages/core
+   npm publish --workspace packages/server
+   npm publish --workspace packages/widget
+   npm publish --workspace packages/react
+   ```
+   All four packages carry `"publishConfig": { "access": "public" }`, so no
+   extra flags are needed for scoped public publication.
+
 ## Code of Conduct
 
 This project follows the [Contributor Covenant 2.1 Code of Conduct](CODE_OF_CONDUCT.md).
