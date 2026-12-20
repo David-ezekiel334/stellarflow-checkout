@@ -390,6 +390,33 @@ transfer exactly that amount, decrement `remaining`, and stay `Held` while
 `remaining > 0`. The call that empties the balance writes the terminal status
 before the token transfer.
 
+### Randomized settlement invariant tests
+
+Beyond the hand-picked sequences above, the contract's test module runs a
+deterministic randomized harness (`run_randomized_settlement_invariants` in
+`contracts/escrow/src/lib.rs`) driven by a local xorshift64* PRNG with fixed
+seeds — no extra dependency is added. Each of the five seed tests performs 320
+operations across four escrow orders held simultaneously, mixing valid and
+invalid calls: deposits, duplicate deposits, deposits with zero/negative
+amounts, over-long timeouts, self-escrow attempts, partial releases and
+refunds, over-settlement, payer refunds before and after the timeout,
+third-party refund attempts, and TTL extensions of unknown orders.
+
+After **every** operation the harness asserts:
+
+1. `remaining == amount − Σ settled` per order,
+2. the status is `Held` exactly while `remaining > 0`,
+3. the contract's token balance equals the sum of `remaining` over all held
+   escrows,
+4. payer + merchant + contract token balances always sum to the minted supply,
+5. a terminal status (`Released` / `Refunded`) never changes back.
+
+Every operation's outcome is compared against an off-chain shadow model of the
+contract's guard order, so the harness asserts the exact error variant rather
+than just "did not panic". A failing assertion prints its seed and operation
+index, and re-running the corresponding named seed test replays the exact
+sequence.
+
 ### Auth model
 
 | Function   | Required auth                                         |

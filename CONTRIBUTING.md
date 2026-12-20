@@ -126,6 +126,19 @@ bash scripts/check_claims.sh
 # exists in the test files. Exits 1 if any named test cannot be found.
 ```
 
+### Dependency audits (CI gates)
+
+Two audit gates run in CI and must stay green:
+
+- **npm production audit** — `node scripts/audit_prod_deps.mjs` (also `npm run audit:prod`) runs `npm audit --omit=dev --audit-level=high --json`, parses the result, and fails on any HIGH or CRITICAL advisory that affects a production dependency outside the allowlist documented in the script header. Dependabot (`.github/dependabot.yml`) proposes weekly updates for npm, Cargo, and GitHub Actions; landing them keeps this gate quiet. If an advisory has no compatible fix, prefer a root `package.json` `overrides` entry with a comment over lowering the gate; use the script's allowlist only when no override is safe (the current single entry is the zod advisory reached through `@creit.tech/stellar-wallets-kit`, which pins zod 3.x APIs inside the shipped widget bundle).
+- **cargo audit** — `npm run audit:contracts` (also run directly in `.github/workflows/contracts.yml` via `cargo audit --file contracts/escrow/Cargo.lock --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620`) fails on any RustSec vulnerability against the committed contract lockfile that is not in the two-entry ignore list documented in the workflow. The ignored advisories (`crypto-bigint` 0.5.5, `curve25519-dalek` 4.1.3) sit inside the host-side `ed25519-dalek "=2.2.0"` pin that Cargo.toml documents as load-bearing; they become actionable when the Soroban host pins move, at which point the flags should be deleted. Unmaintained/unsound/yanked crate notices are printed by cargo audit but do not gate, because the Soroban SDK pins several legacy host-side crates deliberately.
+
+Both gates exit non-zero when they find a gating advisory, so a red job means a real finding — CI does not merely log the reports.
+
+### Coverage floors
+
+Every Jest project that carries tests now sets `coverageThreshold.global` in its `jest.config.js`: `core`, `server`, `widget`, `react`, and `demo`. `npm run test:coverage` fails when any project drops below its floor. The floors sit a few points below the measured coverage at the time they were set, so ordinary refactoring does not trip them — a genuine coverage regression does. When you add a new package with tests, measure its coverage (`npx jest --config packages/<name>/jest.config.js --coverage`) and set a floor the same way; do not lower an existing floor without stating the measured coverage before and after in the PR description.
+
 The memo-matching logic in `core/src/memo-matcher.ts` must maintain high test coverage. Do not reduce coverage below what is currently passing CI.
 
 ## Pull request checklist
@@ -159,6 +172,10 @@ The memo-matching logic in `core/src/memo-matcher.ts` must maintain high test co
       and real results), **Limits** (what the tests do not prove)
 - [ ] `bash scripts/check_claims.sh` passes (or new claims in `docs/claims-audit.md` have
       been added for any new behavioural claim introduced by this PR)
+- [ ] `npm run audit:prod` passes (no HIGH/CRITICAL production npm advisory outside
+      the documented allowlist in `scripts/audit_prod_deps.mjs`)
+- [ ] `npm run test:coverage` passes, including every package's `coverageThreshold` floors
+      in `packages/*/jest.config.js`
 
 ## Release checklist
 

@@ -114,7 +114,7 @@ npx ts-node scripts/escrow-testnet-demo.ts
 
 | Component | Status | Evidence |
 |-----------|--------|----------|
-| Rust escrow contract (`contracts/escrow`) | ✅ 47 unit tests (run `cargo test --locked`; see the Contracts CI badge) | `contracts/escrow/src/lib.rs`, [`contracts/escrow/README.md`](contracts/escrow/README.md) |
+| Rust escrow contract (`contracts/escrow`) | ✅ 57 unit tests, including a randomized settlement-accounting harness (5 fixed seeds × 320 interleaved operations across 4 concurrent orders; run `cargo test --locked`; see the Contracts CI badge) | `contracts/escrow/src/lib.rs`, [`contracts/escrow/README.md`](contracts/escrow/README.md) |
 | `HttpSorobanRpcClient` (real SDK integration) | ✅ implemented and unit-tested (see CI badge for current totals) | `packages/server/src/escrow-session.ts` |
 | `POST /api/escrow` + release/refund/extend submit endpoints | ✅ real-XDR supertest tests (see CI badge) | `packages/server/src/__tests__/escrow-router.test.ts` |
 | Deposit XDR: full 6-arg validation (payer/merchant/amount/token/order_id/timeout) | ✅ one test per arg | `escrow-router.test.ts` |
@@ -124,8 +124,10 @@ npx ts-node scripts/escrow-testnet-demo.ts
 | Live testnet run | ✅ **Run 1: 2026-11-23** (deposit/release and deposit/refund); **Run 2: 2026-12-27** (payer timeout refund, TTL extension, event inspection) — all orders confirmed on-chain | See [Verified on Stellar testnet](#verified-on-stellar-testnet) above and [`docs/testnet-proof.md`](docs/testnet-proof.md) |
 
 Counts are not hard-coded per component to avoid staleness. As of 2026-12-20 the
-suite was **47 Rust contract tests** (`cargo test --locked` in `contracts/escrow`)
-and **532 TypeScript tests across 22 suites** (`npm test`). For the current
+suite was **57 Rust contract tests** (`cargo test --locked` in `contracts/escrow`),
+including the randomized settlement-invariant seeds documented in
+[`ARCHITECTURE.md`](ARCHITECTURE.md), and **532 TypeScript tests across 22 suites**
+(`npm test`). For the current
 numbers see the CI badges at the top of this file, or regenerate them:
 
 ```bash
@@ -139,6 +141,7 @@ every push/PR touching `contracts/**`:
 - `cargo fmt --check`
 - `cargo clippy --locked --target wasm32v1-none -- -D warnings`
 - `cargo test --locked`
+- `cargo audit --file Cargo.lock` against the committed lockfile (vulnerability findings fail the job; two host-side advisories pinned by the Soroban/ed25519-dalek host closure are ignored with rationale in the workflow)
 - `cargo build --locked --target wasm32v1-none --release` (WASM build, artifact uploaded)
 
 using Rust stable with the `wasm32v1-none` target and stellar-cli v28.1.0.
@@ -656,7 +659,9 @@ npm run build      # compile all TypeScript packages
 npm run typecheck  # type-check without emitting
 npm run lint       # ESLint
 npm test           # run all tests (see CI badge; 372 across 17 suites as of 2026-11-23)
-npm run test:coverage  # with coverage report
+npm run test:coverage  # with coverage report, enforcing each package's coverageThreshold floor
+npm run audit:prod     # HIGH/CRITICAL npm production-advisory gate (allowlist in scripts/audit_prod_deps.mjs)
+npm run audit:contracts # cargo audit gate over contracts/escrow/Cargo.lock
 ```
 
 Run a single package:
