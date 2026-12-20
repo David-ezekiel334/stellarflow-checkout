@@ -141,6 +141,7 @@ every push/PR touching `contracts/**`:
 - `cargo fmt --check`
 - `cargo clippy --locked --target wasm32v1-none -- -D warnings`
 - `cargo test --locked`
+- `cargo audit --file Cargo.lock` against the committed lockfile (vulnerability findings fail the job; two host-side advisories pinned by the Soroban/ed25519-dalek host closure are ignored with rationale in the workflow)
 - `cargo build --locked --target wasm32v1-none --release` (WASM build, artifact uploaded)
 
 using Rust stable with the `wasm32v1-none` target and stellar-cli v28.1.0.
@@ -658,7 +659,9 @@ npm run build      # compile all TypeScript packages
 npm run typecheck  # type-check without emitting
 npm run lint       # ESLint
 npm test           # run all tests (see CI badge; 372 across 17 suites as of 2026-11-23)
-npm run test:coverage  # with coverage report
+npm run test:coverage  # with coverage report, enforcing each package's coverageThreshold floor
+npm run audit:prod     # HIGH/CRITICAL npm production-advisory gate (allowlist in scripts/audit_prod_deps.mjs)
+npm run audit:contracts # cargo audit gate over contracts/escrow/Cargo.lock
 ```
 
 Run a single package:

@@ -466,6 +466,28 @@ export class HorizonPaymentListener {
             createdAt,
             this.merchantAddress,
           );
+          if (!event) {
+            // One console.warn per distinct unrecognised operation type per
+            // listener instance — repeated records of the same type stay
+            // silent so a noisy Horizon stream cannot flood the log. Handled
+            // types that legitimately produce no event (create_claimable_balance
+            // without the merchant as claimant, payment records with an
+            // unparseable asset) are excluded.
+            const rawType = (record as { type?: unknown }).type;
+            if (
+              typeof rawType === 'string' &&
+              rawType.length > 0 &&
+              rawType !== CLAIMABLE_BALANCE_TYPE &&
+              !PAYMENT_TYPES.has(rawType) &&
+              !this.warnedTypes.has(rawType)
+            ) {
+              this.warnedTypes.add(rawType);
+              console.warn(
+                `[horizon-listener] ignoring operation of unrecognised type "${rawType}" — ` +
+                  'add a parser for it in parseHorizonRecord if this payment shape matters.',
+              );
+            }
+          }
           if (event) {
             try {
               await Promise.resolve(onPayment(event));
