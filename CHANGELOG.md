@@ -12,25 +12,19 @@ checklist.
 
 ## [Unreleased]
 
-### 2025-07-15 — ci/pack-dry-run-publish-fields-135
+### 2025-07-15 — docs/readme-architecture-fixes-133
 
 **Changes:**
-- `packages/widget/package.json`: added `files` whitelist (`dist/stellarflow-widget.js`, `dist/stellarflow-widget.manifest.json`, `README.md`, `LICENSE`), `publishConfig.access: public`, `repository` (with `packages/widget` directory), `homepage`, `bugs`, and `keywords` — matching the shape of the sibling manifests.
-- `packages/react/package.json`: added `homepage`, `bugs`, and `keywords` to match the core and server manifests.
-- `scripts/check_pack_contents.sh`: new script — runs `npm pack --dry-run` for each of the four publishable workspaces and asserts declared `files` entries are present and that the widget archive contains no `scripts/` build tooling. Exits 1 on the first failure.
-- `package.json`: added `"check:pack"` script wiring `scripts/check_pack_contents.sh`.
-- `.github/workflows/ci.yml`: added `Pack dry-run contents check` step after `Claims audit check`; runs `bash scripts/check_pack_contents.sh` on every covered push and pull request.
-- `CONTRIBUTING.md`: added `## Release checklist` section documenting the version-bump, changelog, local dry-run, and manual publish steps.
-- `CHANGELOG.md`: this entry.
-- Per-package `README.md` and `LICENSE` files added under `packages/core`, `packages/server`, `packages/react`, and `packages/widget` so the declared `files` entries resolve correctly on `npm pack`.
+- `README.md` packages table: added `@stellarflow/react` row with its one-line description ("React wrapper component for the StellarFlow vanilla checkout widget").
+- `README.md` project-structure tree: added `react/` entry alongside core, server, widget, demo.
+- `ARCHITECTURE.md` package-structure tree: added `react/` entry.
+- `ARCHITECTURE.md`: removed the first (earlier) copy of the "Soroban escrow data flow (v0.2)" section. The surviving copy is the later one, which carries the current partial-settlement and reconcile wording. The only content unique to the deleted copy was the "503 guard" subsection, which has been folded into the surviving section.
+- `ARCHITECTURE.md` "Contract error mapping" table: extended to codes 1–10, adding `InvalidAmount` (8, HTTP 400), `SameParty` (9, HTTP 400), and `TimeoutTooLong` (10, HTTP 400), matching `contracts/escrow/README.md` and `ESCROW_ERROR_CODES` in `escrow-session.ts`.
+- `ARCHITECTURE.md` `quote.expired` webhook event: annotated as currently unemitted; a comment notes that the expiry transition work owns this event.
 
-**Why:** Issue #135 — the widget manifest had no `files` whitelist, `publishConfig`, `repository`, `homepage`, `bugs`, or `keywords`, so a packed archive of it would have included build tooling and sources with no declared entry points. The React manifest was missing `homepage`, `bugs`, and `keywords` relative to its siblings. No CI step inspected pack archives, so file-list regressions in any publishable package could merge unnoticed. CONTRIBUTING.md had no publishing procedure.
+**Why:** Issue #133 — both README package inventories and the ARCHITECTURE package-structure tree omitted the `packages/react` workspace. ARCHITECTURE contained a full duplicate of the "Soroban escrow data flow (v0.2)" section with diverging wording, and both copies' error tables stopped at code 7 while the contract defines 1–10.
 
-**Tests:** `bash scripts/check_pack_contents.sh` — all four workspaces pass. `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run verify:sri`, `bash scripts/check_claims.sh` all pass.
-
-**Limits:** The script verifies `npm pack --dry-run` output by string matching; it does not install or import the produced archive. Actual publish access credentials and version bumping remain out of scope.
-
-closes #135
+closes #133
 
 ### 2025-07-15 — fix/react-stale-callbacks-error-event-131
 

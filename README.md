@@ -351,6 +351,7 @@ Full rationale in [ARCHITECTURE.md](ARCHITECTURE.md).
 | [`@stellarflow/core`](packages/core) | Memo matching, idempotency, price quoting, SEP-0007 URI generation, Horizon SSE listener |
 | [`@stellarflow/server`](packages/server) | Express router, session manager, payment processor, tx builder |
 | [`@stellarflow/widget`](packages/widget) | Vanilla JS embeddable widget (no framework dependency) |
+| [`@stellarflow/react`](packages/react) | React wrapper component for the StellarFlow vanilla checkout widget |
 | [`@stellarflow/demo`](packages/demo) | Reference storefront demonstrating the full checkout loop |
 
 ---
@@ -387,7 +388,8 @@ STELLAR_NETWORK=testnet
 ```
 
 All other fields have sensible defaults for testnet. See `packages/demo/.env.example`
-for the full reference.
+for the full reference, or [docs/environment.md](docs/environment.md) for the
+consolidated variable reference with defaults and effects.
 
 ### 3. Build
 
@@ -759,6 +761,7 @@ stellarflow-checkout/
 │   ├── core/        # @stellarflow/core — Horizon listener, memo matching, quoting, SEP-0007
 │   ├── server/      # @stellarflow/server — Express router, session manager, tx builder
 │   ├── widget/      # @stellarflow/widget — vanilla JS embeddable widget
+│   ├── react/       # @stellarflow/react — React wrapper for the vanilla widget
 │   └── demo/        # @stellarflow/demo — reference storefront
 ├── .github/
 │   └── workflows/   # CI: lint, typecheck, test (Node 22 matrix)
@@ -773,7 +776,13 @@ stellarflow-checkout/
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, code
+standards, and release checklist.
+
+**Additional documentation:**
+- [docs/deployment.md](docs/deployment.md) — hosted (Render) and manual deployment walkthroughs
+- [docs/environment.md](docs/environment.md) — full environment variable reference for the demo server, escrow router, and proof script
+- [docs/upgrades.md](docs/upgrades.md) — upgrade notes for integrators moving between versions
 
 ---
 
