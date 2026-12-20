@@ -179,19 +179,25 @@ This is the same process used by most crypto payment processors in v1. Automated
 
 ### 5. Cursor persistence for HorizonPaymentListener
 
-**Decision:** Persist the Horizon `paging_token` to a local file after every SSE message via `FileCursorStore`.
+**Decision:** Persist the Horizon `paging_token` to a local file **after the payment handler finishes**, via `FileCursorStore`.
 
 **Problem being solved:** With `cursor: 'now'` (the default), any payment that lands while the server is down is silently missed on restart. A dropped response from Horizon does not mean the transaction failed — it means the server didn't see the SSE event. Without a persisted cursor, those events are gone.
+
+**Ordering guarantee (issue #160):** The cursor is saved *after* `onPayment` resolves, not before the transaction fetch. If the process dies between receiving the SSE event and completing `onPayment`, the restart replays the event rather than skipping it — which is the safe choice. A single promise queue (`handlerQueue`) serialises all event handlers so two concurrent events cannot save cursors out of order. When a handler throws, `onError` is called and the cursor still advances so one poison event cannot block the stream indefinitely.
+
+**Transaction-fetch retry (issue #161):** Each SSE event triggers a Horizon transaction fetch to retrieve the memo, memo type, and timestamp. This fetch is retried up to `txFetchRetries` times (default: 3) with `txFetchRetryDelayMs` delay (default: 250 ms) between attempts. If all attempts fail, the error is reported through `onError` with the transaction hash and **no event is emitted** — a transient Horizon error must not silently drop a real payment by emitting a memo-less event that PaymentProcessor would ignore. A payment that genuinely carries no memo (no `.transaction` function on the record) still produces `{ type: 'none' }` without error.
+
+**Reconnect backoff reset (issue #162):** The retry counter resets to zero on the first successful message after a (re)connect, so a series of transient errors does not permanently inflate the reconnect delay to `reconnectMaxMs`. On error, the previous stream's close function is called before opening the new one, ensuring at most one stream is live at any time.
 
 **Implementation:**
 - `CursorStore` interface with `load()` / `save()` methods (`packages/core/src/horizon-listener.ts`)
 - `InMemoryCursorStore` — default, no cross-restart durability (useful for tests)
-- `FileCursorStore` — writes the cursor synchronously (`writeFileSync`) to a plain text file after each message so the cursor survives a process crash between the message handler returning and an async write completing
-- `HorizonPaymentListener.start()` is now `async`; it calls `cursorStore.load()` before opening the stream and resumes from the saved cursor if one exists
-- On reconnect (SSE error), the cursor is re-read from the store so the reconnect also resumes from the last safe position rather than re-opening at `opts.cursor`
+- `FileCursorStore` — writes the cursor synchronously (`writeFileSync`) to a plain text file; the sync write ensures the cursor is durable even if the process is killed immediately after
+- `HorizonPaymentListener.start()` is `async`; it calls `cursorStore.load()` before opening the stream and resumes from the saved cursor if one exists
+- On reconnect (SSE error), the cursor is re-read from the store so the reconnect resumes from the last safe position rather than re-opening at `opts.cursor`
 - Demo wires `FileCursorStore` with path configurable via `CURSOR_FILE` env var (default: `horizon-cursor.txt` in the project root)
 
-**Why synchronous write:** The cursor file is a single short string (< 30 bytes). `writeFileSync` flushes before the message handler returns, ensuring the cursor is durable even if the process is killed immediately after. The sync cost is negligible for this payload size.
+**Why synchronous write:** The cursor file is a single short string (< 30 bytes). `writeFileSync` flushes before the handler returns, ensuring durability even if the process is killed immediately after. The sync cost is negligible for this payload size.
 
 ---
 
@@ -384,6 +390,33 @@ transfer exactly that amount, decrement `remaining`, and stay `Held` while
 `remaining > 0`. The call that empties the balance writes the terminal status
 before the token transfer.
 
+### Randomized settlement invariant tests
+
+Beyond the hand-picked sequences above, the contract's test module runs a
+deterministic randomized harness (`run_randomized_settlement_invariants` in
+`contracts/escrow/src/lib.rs`) driven by a local xorshift64* PRNG with fixed
+seeds — no extra dependency is added. Each of the five seed tests performs 320
+operations across four escrow orders held simultaneously, mixing valid and
+invalid calls: deposits, duplicate deposits, deposits with zero/negative
+amounts, over-long timeouts, self-escrow attempts, partial releases and
+refunds, over-settlement, payer refunds before and after the timeout,
+third-party refund attempts, and TTL extensions of unknown orders.
+
+After **every** operation the harness asserts:
+
+1. `remaining == amount − Σ settled` per order,
+2. the status is `Held` exactly while `remaining > 0`,
+3. the contract's token balance equals the sum of `remaining` over all held
+   escrows,
+4. payer + merchant + contract token balances always sum to the minted supply,
+5. a terminal status (`Released` / `Refunded`) never changes back.
+
+Every operation's outcome is compared against an off-chain shadow model of the
+contract's guard order, so the harness asserts the exact error variant rather
+than just "did not panic". A failing assertion prints its seed and operation
+index, and re-running the corresponding named seed test replays the exact
+sequence.
+
 ### Auth model
 
 | Function   | Required auth                                         |
@@ -453,6 +486,29 @@ and decremented from the on-chain record after each confirmed partial operation.
 The `SorobanRpcClient` interface is injected, allowing full mock coverage in tests
 without real network calls. The non-custodial invariant is preserved: all signing
 happens in the caller's wallet — the server never holds keys.
+
+### Escrow session store
+
+Escrow sessions live behind the `EscrowSessionStore` interface
+(`escrow-router.ts`): `create`, `get`, `update`, `delete`, each awaited by the
+router so backends may be synchronous or database-backed. Two implementations
+ship:
+
+- `InMemoryEscrowSessionStore` — per-router `Map`, the default. A restart loses
+  sessions; the on-chain escrow records are unaffected but the server can no
+  longer validate submits or settle those orders.
+- `SqliteEscrowSessionStore` (`sqlite-store.ts`) — persists sessions to the
+  SQLite file selected by `ESCROW_SESSION_STORE=sqlite`, reusing
+  `SQLITE_DB_PATH` so the escrow, classic-session, and idempotency stores share
+  one database. Amounts are stored as exact decimal strings, and the sessionId
+  counter is seeded from the highest persisted value so a restart never
+  re-issues an identifier. Sessions created before a restart remain submittable
+  and settleable afterwards.
+
+The router's in-flight duplicate-submit guard stays in process memory by
+design: it only needs to serialize concurrent requests within one process, and
+persisting it would add a distributed-lock problem the HTTP surface does not
+need.
 
 ### Session ID → order_id mapping
 

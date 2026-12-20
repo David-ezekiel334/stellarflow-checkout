@@ -227,6 +227,51 @@ describe('SqliteSessionStore — nextOrderId', () => {
   });
 });
 
+// ─── SqliteSessionStore.transitionStatus ─────────────────────────────────────
+
+describe('SqliteSessionStore.transitionStatus', () => {
+  let store: SqliteSessionStore;
+
+  beforeEach(() => {
+    store = new SqliteSessionStore(':memory:');
+  });
+
+  afterEach(() => {
+    store.close();
+  });
+
+  it('applies the transition and returns true when current status is in expectedFrom', async () => {
+    await store.create(makeSession(1n));
+    const result = await store.transitionStatus(1n, ['pending'], 'submitting');
+    expect(result).toBe(true);
+    expect((await store.get(1n))!.status).toBe('submitting');
+  });
+
+  it('returns false and makes no change when current status is not in expectedFrom', async () => {
+    await store.create(makeSession(1n, { status: 'paid' }));
+    const result = await store.transitionStatus(1n, ['pending', 'submitting'], 'expired');
+    expect(result).toBe(false);
+    expect((await store.get(1n))!.status).toBe('paid');
+  });
+
+  it('accepts multiple expectedFrom values and transitions when any match', async () => {
+    await store.create(makeSession(1n, { status: 'submitting' }));
+    const result = await store.transitionStatus(1n, ['pending', 'submitting'], 'expired');
+    expect(result).toBe(true);
+    expect((await store.get(1n))!.status).toBe('expired');
+  });
+
+  it('returns false for an unknown orderId', async () => {
+    expect(await store.transitionStatus(999n, ['pending'], 'expired')).toBe(false);
+  });
+
+  it('returns false when expectedFrom is empty', async () => {
+    await store.create(makeSession(1n));
+    expect(await store.transitionStatus(1n, [], 'expired')).toBe(false);
+    expect((await store.get(1n))!.status).toBe('pending');
+  });
+});
+
 // ─── SqliteIdempotencyStore ───────────────────────────────────────────────────
 
 describe('SqliteIdempotencyStore', () => {

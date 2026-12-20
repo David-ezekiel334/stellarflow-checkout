@@ -2476,4 +2476,497 @@ mod tests {
             "payer refund after timeout with correct per-address auth must succeed"
         );
     }
+
+    // ─── Issue #177: randomized settlement-accounting invariants ──────────
+
+    /// Deterministic PRNG (xorshift64*) used by the randomized invariant
+    /// harness below. Implemented locally so the contract keeps zero
+    /// non-soroban dependencies (dev-dependencies included).
+    struct Prng {
+        state: u64,
+    }
+
+    impl Prng {
+        /// Seed the generator. The seed is folded and OR-ed with 1 because
+        /// xorshift64* degenerates on an all-zero state.
+        fn new(seed: u64) -> Self {
+            Prng {
+                state: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+            }
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.state;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.state = x;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        /// Pseudo-uniform value in `[0, n)`; `n` must be non-zero.
+        fn below(&mut self, n: u64) -> u64 {
+            self.next_u64() % n.max(1)
+        }
+    }
+
+    /// The expected outcome of one randomized operation, predicted by the
+    /// off-chain model so the harness asserts the exact contract behaviour
+    /// (not merely "did not panic").
+    #[derive(PartialEq, Debug)]
+    enum Expected {
+        Ok,
+        Err(EscrowError),
+    }
+
+    /// Off-chain shadow model of one escrow order.
+    struct OrderModel {
+        order_id: BytesN<32>,
+        /// Amount deposited (or to be deposited) for this order.
+        amount: i128,
+        /// Timeout requested at deposit time.
+        timeout_ledgers: u32,
+        /// Ledger at which the deposit landed (valid once `deposited`).
+        deposited_at: u32,
+        deposited: bool,
+        /// Sum of all successfully released and refunded amounts.
+        settled: i128,
+        /// Terminal status observed on-chain, if the order has settled.
+        terminal: Option<EscrowStatus>,
+    }
+
+    impl OrderModel {
+        fn remaining(&self) -> i128 {
+            self.amount - self.settled
+        }
+
+        fn unlock_ledger(&self) -> u32 {
+            self.deposited_at.saturating_add(self.timeout_ledgers)
+        }
+    }
+
+    /// Run one randomized sequence against a fresh Env and assert the
+    /// settlement-accounting invariants after every operation:
+    ///
+    /// 1. `remaining == amount − Σ settled`
+    /// 2. status is `Held` exactly while `remaining > 0`
+    /// 3. the contract's token balance equals Σ remaining over held escrows
+    /// 4. payer + merchant + contract balances sum to the minted supply
+    /// 5. a terminal status never changes back
+    ///
+    /// The sequence mixes valid and invalid operations across several orders
+    /// at once (duplicate deposits, over-settlement, zero/negative amounts,
+    /// payer refunds before/after the timeout, third-party refund attempts,
+    /// TTL extension of unknown orders), so every guard in the contract is
+    /// exercised in interleaved combinations the hand-picked tests miss.
+    ///
+    /// A failing assertion prints the seed and the operation index so the
+    /// exact sequence can be replayed by re-running the named seed test.
+    fn run_randomized_settlement_invariants(seed: u64) {
+        const ORDER_COUNT: usize = 4;
+        const OPERATIONS: usize = 320;
+
+        let mut rng = Prng::new(seed);
+
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let payer = Address::generate(&env);
+        let merchant = Address::generate(&env);
+        let third_party = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let token_addr = create_token(&env, &admin);
+
+        // The payer is minted exactly the total supply so invariant 4 has a
+        // known right-hand side; amounts and timeouts are deterministic per
+        // seed. The models are a fixed-size array (the crate is no_std).
+        let amounts: [i128; ORDER_COUNT] = [
+            100 + (seed % 7) as i128,
+            379,
+            1_024 + (seed % 13) as i128,
+            7,
+        ];
+        let supply: i128 = amounts.iter().sum();
+        mint(&env, &token_addr, &admin, &payer, supply);
+
+        let timeouts: [u32; ORDER_COUNT] = [
+            (rng.below(64) + 1) as u32,
+            20,
+            (rng.below(32) + 1) as u32,
+            90,
+        ];
+
+        let contract_id = env.register(EscrowContract, ());
+        let client = EscrowContractClient::new(&env, &contract_id);
+        let token_client = token::Client::new(&env, &token_addr);
+
+        let order_model = |i: usize| OrderModel {
+            order_id: order_id(&env, (200 + i) as u8),
+            amount: amounts[i],
+            timeout_ledgers: timeouts[i],
+            deposited_at: 0,
+            deposited: false,
+            settled: 0,
+            terminal: None,
+        };
+        let mut models: [OrderModel; ORDER_COUNT] = [
+            order_model(0),
+            order_model(1),
+            order_model(2),
+            order_model(3),
+        ];
+
+        /// Assert all five invariants (plus per-order record agreement with
+        /// the model) against the live contract state.
+        fn check_invariants(
+            seed: u64,
+            op_index: usize,
+            client: &EscrowContractClient<'_>,
+            token_client: &token::Client<'_>,
+            contract_id: &Address,
+            payer: &Address,
+            merchant: &Address,
+            models: &[OrderModel],
+            supply: i128,
+        ) {
+            let held_remaining: i128 = models
+                .iter()
+                .filter(|m| m.deposited && m.terminal.is_none())
+                .map(|m| m.remaining())
+                .sum();
+
+            for m in models {
+                let record = match client.try_get_escrow(&m.order_id) {
+                    Ok(Ok(record)) => Some(record),
+                    Err(Ok(EscrowError::NotFound)) if !m.deposited => None,
+                    other => panic!(
+                    "seed {seed}, op {op_index}: get_escrow for deposited={} returned {other:?}",
+                    m.deposited
+                ),
+                };
+                let Some(record) = record else { continue };
+
+                // Invariant 1: remaining equals amount minus the settled total.
+                assert_eq!(
+                    record.remaining,
+                    m.remaining(),
+                    "seed {seed}, op {op_index}: remaining != amount - settled for order {:?}",
+                    m.order_id
+                );
+
+                match &m.terminal {
+                    None => {
+                        // Invariant 2: Held exactly while remaining > 0.
+                        assert_eq!(
+                            record.status,
+                            EscrowStatus::Held,
+                            "seed {seed}, op {op_index}: status must be Held while remaining > 0"
+                        );
+                        assert!(
+                            m.remaining() > 0,
+                            "seed {seed}, op {op_index}: model lost track of a held escrow"
+                        );
+                    }
+                    Some(terminal) => {
+                        // Invariants 2 and 5: terminal status, remaining == 0,
+                        // and the terminal status never changes back.
+                        assert_eq!(
+                            &record.status, terminal,
+                            "seed {seed}, op {op_index}: terminal status changed after settlement"
+                        );
+                        assert_eq!(
+                            record.remaining, 0,
+                            "seed {seed}, op {op_index}: terminal escrow must report remaining 0"
+                        );
+                    }
+                }
+            }
+
+            // Invariant 3: contract balance equals the sum of held remainings.
+            assert_eq!(
+                token_client.balance(&contract_id),
+                held_remaining,
+                "seed {seed}, op {op_index}: contract balance != Σ remaining of held escrows"
+            );
+
+            // Invariant 4: no tokens are created or destroyed.
+            assert_eq!(
+                token_client.balance(payer)
+                    + token_client.balance(merchant)
+                    + token_client.balance(contract_id),
+                supply,
+                "seed {seed}, op {op_index}: payer + merchant + contract balances != supply"
+            );
+        }
+
+        for op_index in 0..OPERATIONS {
+            // Advance the ledger randomly so payer-refund time gates open and
+            // close across the sequence.
+            if rng.below(3) == 0 {
+                let bump = 1 + rng.below(40) as u32;
+                env.ledger()
+                    .set_sequence_number(env.ledger().sequence() + bump);
+            }
+
+            let idx = rng.below(ORDER_COUNT as u64) as usize;
+            let model = &mut models[idx];
+
+            // Operation mix: deposits, releases, refunds, TTL extensions,
+            // and dedicated invalid-input deposits.
+            match rng.below(12) {
+                // ── deposit ──
+                0 | 1 | 2 => {
+                    let expected = if model.deposited {
+                        Expected::Err(EscrowError::AlreadyExists)
+                    } else {
+                        Expected::Ok
+                    };
+                    let outcome = client.try_deposit(
+                        &payer,
+                        &merchant,
+                        &model.amount,
+                        &token_addr,
+                        &model.order_id,
+                        &model.timeout_ledgers,
+                    );
+                    assert_outcome(seed, op_index, outcome, expected);
+                    if !model.deposited {
+                        model.deposited = true;
+                        model.deposited_at = env.ledger().sequence();
+                    }
+                }
+                // ── deposit with invalid amount ──
+                3 => {
+                    let bad_amount: i128 = if rng.below(2) == 0 { 0 } else { -1 };
+                    let outcome = client.try_deposit(
+                        &payer,
+                        &merchant,
+                        &bad_amount,
+                        &token_addr,
+                        &model.order_id,
+                        &model.timeout_ledgers,
+                    );
+                    assert_outcome(
+                        seed,
+                        op_index,
+                        outcome,
+                        Expected::Err(EscrowError::InvalidAmount),
+                    );
+                }
+                // ── deposit with an over-long timeout ──
+                4 => {
+                    let too_long = MAX_TIMEOUT_LEDGERS + 1;
+                    let outcome = client.try_deposit(
+                        &payer,
+                        &merchant,
+                        &model.amount,
+                        &token_addr,
+                        &model.order_id,
+                        &too_long,
+                    );
+                    assert_outcome(
+                        seed,
+                        op_index,
+                        outcome,
+                        Expected::Err(EscrowError::TimeoutTooLong),
+                    );
+                }
+                // ── deposit with payer == merchant ──
+                5 => {
+                    let outcome = client.try_deposit(
+                        &payer,
+                        &payer,
+                        &model.amount,
+                        &token_addr,
+                        &model.order_id,
+                        &model.timeout_ledgers,
+                    );
+                    assert_outcome(
+                        seed,
+                        op_index,
+                        outcome,
+                        Expected::Err(EscrowError::SameParty),
+                    );
+                }
+                // ── release ──
+                6 | 7 => {
+                    let amount = random_amount(&mut rng, model.remaining());
+                    // Mirror the contract's guard order exactly: non-positive
+                    // amounts are rejected before any storage read.
+                    let expected = if amount <= 0 {
+                        Expected::Err(EscrowError::InvalidAmount)
+                    } else if !model.deposited {
+                        Expected::Err(EscrowError::NotFound)
+                    } else if model.terminal == Some(EscrowStatus::Released) {
+                        Expected::Err(EscrowError::AlreadyReleased)
+                    } else if model.terminal.is_some() {
+                        Expected::Err(EscrowError::AlreadyRefunded)
+                    } else if amount > model.remaining() {
+                        Expected::Err(EscrowError::InvalidAmount)
+                    } else {
+                        Expected::Ok
+                    };
+                    let outcome = client.try_release(&model.order_id, &amount);
+                    let succeeded = matches!(expected, Expected::Ok);
+                    assert_outcome(seed, op_index, outcome, expected);
+                    if succeeded {
+                        model.settled += amount;
+                        if model.remaining() == 0 {
+                            model.terminal = Some(EscrowStatus::Released);
+                        }
+                    }
+                }
+                // ── refund ──
+                8 | 9 | 10 => {
+                    let amount = random_amount(&mut rng, model.remaining());
+                    // Caller mix: merchant (always allowed), payer (time-gated),
+                    // third party (never allowed).
+                    let caller = match rng.below(3) {
+                        0 => merchant.clone(),
+                        1 => payer.clone(),
+                        _ => third_party.clone(),
+                    };
+                    let is_payer = caller == payer;
+                    let is_third_party = caller != merchant && !is_payer;
+                    let timeout_elapsed = env.ledger().sequence() >= model.unlock_ledger();
+                    // Mirror the contract's guard order exactly: non-positive
+                    // amounts first, then existence and terminal-status guards,
+                    // then caller authorization, then the payer time gate, then
+                    // the amount bound.
+                    let expected = if amount <= 0 {
+                        Expected::Err(EscrowError::InvalidAmount)
+                    } else if !model.deposited {
+                        Expected::Err(EscrowError::NotFound)
+                    } else if model.terminal == Some(EscrowStatus::Released) {
+                        Expected::Err(EscrowError::AlreadyReleased)
+                    } else if model.terminal.is_some() {
+                        Expected::Err(EscrowError::AlreadyRefunded)
+                    } else if is_third_party {
+                        Expected::Err(EscrowError::NotAuthorized)
+                    } else if is_payer && !timeout_elapsed {
+                        Expected::Err(EscrowError::TimeoutNotElapsed)
+                    } else if amount > model.remaining() {
+                        Expected::Err(EscrowError::InvalidAmount)
+                    } else {
+                        Expected::Ok
+                    };
+                    let outcome = client.try_refund(&model.order_id, &caller, &amount);
+                    let succeeded = matches!(expected, Expected::Ok);
+                    assert_outcome(seed, op_index, outcome, expected);
+                    if succeeded {
+                        model.settled += amount;
+                        if model.remaining() == 0 {
+                            model.terminal = Some(EscrowStatus::Refunded);
+                        }
+                    }
+                }
+                // ── extend_escrow_ttl ──
+                _ => {
+                    let expected = if model.deposited {
+                        Expected::Ok
+                    } else {
+                        Expected::Err(EscrowError::NotFound)
+                    };
+                    let outcome = client.try_extend_escrow_ttl(&model.order_id);
+                    assert_outcome(seed, op_index, outcome, expected);
+                }
+            }
+
+            check_invariants(
+                seed,
+                op_index,
+                &client,
+                &token_client,
+                &contract_id,
+                &payer,
+                &merchant,
+                &models,
+                supply,
+            );
+        }
+
+        // Sanity: a sequence this long must have deposited and settled at
+        // least one order, otherwise the invariants above were only exercised
+        // against empty state.
+        assert!(
+            models.iter().any(|m| m.deposited),
+            "seed {seed}: sequence never deposited an order — widen the operation mix"
+        );
+        assert!(
+            models.iter().any(|m| m.settled > 0),
+            "seed {seed}: sequence never settled an order — widen the operation mix"
+        );
+    }
+
+    /// Pick a settlement amount: mostly valid (1..=remaining), sometimes zero,
+    /// negative, or above the remaining balance, so invalid inputs are
+    /// exercised alongside valid ones.
+    fn random_amount(rng: &mut Prng, remaining: i128) -> i128 {
+        match rng.below(6) {
+            0 => 0,
+            1 => -1,
+            2 => remaining + 1,
+            3 => remaining + 3,
+            _ => {
+                if remaining <= 0 {
+                    1
+                } else {
+                    (1 + rng.below(remaining as u64)) as i128
+                }
+            }
+        }
+    }
+
+    /// Compare a `try_*` client result with the model's expected outcome.
+    /// Invocation-level and return-decode failures are always bugs here.
+    fn assert_outcome<T, E: core::fmt::Debug>(
+        seed: u64,
+        op_index: usize,
+        outcome: Result<Result<T, E>, Result<EscrowError, soroban_sdk::InvokeError>>,
+        expected: Expected,
+    ) {
+        let actual = match outcome {
+            Ok(Ok(_)) => Expected::Ok,
+            Err(Ok(err)) => Expected::Err(err),
+            Err(Err(invocation_err)) => panic!(
+                "seed {seed}, op {op_index}: invocation failed unexpectedly: {invocation_err:?}"
+            ),
+            Ok(Err(decode_err)) => {
+                panic!("seed {seed}, op {op_index}: return value decode failed: {decode_err:?}")
+            }
+        };
+        assert_eq!(
+            actual, expected,
+            "seed {seed}, op {op_index}: contract outcome diverged from the model"
+        );
+    }
+
+    /// Randomized harness seeds. Each seed drives a distinct 320-operation
+    /// interleaving across four concurrent escrow orders. A failure reports
+    /// its seed and operation index in the assertion message; re-running the
+    /// named test below replays that exact sequence.
+    #[test]
+    fn test_randomized_settlement_invariants_seed_977() {
+        run_randomized_settlement_invariants(977);
+    }
+
+    #[test]
+    fn test_randomized_settlement_invariants_seed_131071() {
+        run_randomized_settlement_invariants(131_071);
+    }
+
+    #[test]
+    fn test_randomized_settlement_invariants_seed_262139() {
+        run_randomized_settlement_invariants(262_139);
+    }
+
+    #[test]
+    fn test_randomized_settlement_invariants_seed_524287() {
+        run_randomized_settlement_invariants(524_287);
+    }
+
+    #[test]
+    fn test_randomized_settlement_invariants_seed_1048573() {
+        run_randomized_settlement_invariants(1_048_573);
+    }
 }

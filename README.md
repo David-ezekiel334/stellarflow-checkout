@@ -121,7 +121,7 @@ ESCROW_CONTRACT_ID=$ESCROW_CONTRACT_ID npx ts-node scripts/escrow-testnet-demo.t
 
 | Component | Status | Evidence |
 |-----------|--------|----------|
-| Rust escrow contract (`contracts/escrow`) | ✅ 47 unit tests (run `cargo test --locked`; see the Contracts CI badge) | `contracts/escrow/src/lib.rs`, [`contracts/escrow/README.md`](contracts/escrow/README.md) |
+| Rust escrow contract (`contracts/escrow`) | ✅ 57 unit tests, including a randomized settlement-accounting harness (5 fixed seeds × 320 interleaved operations across 4 concurrent orders; run `cargo test --locked`; see the Contracts CI badge) | `contracts/escrow/src/lib.rs`, [`contracts/escrow/README.md`](contracts/escrow/README.md) |
 | `HttpSorobanRpcClient` (real SDK integration) | ✅ implemented and unit-tested (see CI badge for current totals) | `packages/server/src/escrow-session.ts` |
 | `POST /api/escrow` + release/refund/extend submit endpoints | ✅ real-XDR supertest tests (see CI badge) | `packages/server/src/__tests__/escrow-router.test.ts` |
 | Deposit XDR: full 6-arg validation (payer/merchant/amount/token/order_id/timeout) | ✅ one test per arg | `escrow-router.test.ts` |
@@ -131,8 +131,10 @@ ESCROW_CONTRACT_ID=$ESCROW_CONTRACT_ID npx ts-node scripts/escrow-testnet-demo.t
 | Live testnet run | ✅ **Run 1: 2026-11-23** (deposit/release and deposit/refund); **Run 2: 2026-12-20** (fresh deploy, payer timeout refund, TTL extension, event inspection) — every transaction re-verified via RPC `getTransaction` (`SUCCESS`) and linked on Stellar Expert | See [Verified on Stellar testnet](#verified-on-stellar-testnet) above and [`docs/testnet-proof.md`](docs/testnet-proof.md) |
 
 Counts are not hard-coded per component to avoid staleness. As of 2026-12-20 the
-suite was **47 Rust contract tests** (`cargo test --locked` in `contracts/escrow`)
-and **532 TypeScript tests across 22 suites** (`npm test`). For the current
+suite was **57 Rust contract tests** (`cargo test --locked` in `contracts/escrow`),
+including the randomized settlement-invariant seeds documented in
+[`ARCHITECTURE.md`](ARCHITECTURE.md), and **532 TypeScript tests across 22 suites**
+(`npm test`). For the current
 numbers see the CI badges at the top of this file, or regenerate them:
 
 ```bash
@@ -146,6 +148,7 @@ every push/PR touching `contracts/**`:
 - `cargo fmt --check`
 - `cargo clippy --locked --target wasm32v1-none -- -D warnings`
 - `cargo test --locked`
+- `cargo audit --file Cargo.lock` against the committed lockfile (vulnerability findings fail the job; two host-side advisories pinned by the Soroban/ed25519-dalek host closure are ignored with rationale in the workflow)
 - `cargo build --locked --target wasm32v1-none --release` (WASM build, artifact uploaded)
 
 using Rust stable with the `wasm32v1-none` target and stellar-cli v28.1.0.
@@ -190,7 +193,7 @@ After the deposit transaction confirms on-chain, `getEscrow()` is called and the
 - Partial settlement is amount-only — release/refund take a single amount per call; there is no multi-party split or arbitrary beneficiary list
 - No third-party arbitration — if merchant claims fulfilment and payer disagrees, payer must wait for timeout
 - Single token per order — one SAC token contract per escrow
-- Session store is in-memory — server restart loses escrow session state (same limitation as classic checkout)
+- Session store is selectable: escrow sessions default to an in-memory store and move to SQLite (`ESCROW_SESSION_STORE=sqlite`, sharing `SQLITE_DB_PATH`) when they must survive restarts; the classic checkout store keeps its own `SESSION_STORE` switch
 - The contract is exercised in CI (fmt, clippy, tests, WASM build — see the Contracts CI badge above). The full signed-transaction demo (`scripts/escrow-testnet-demo.ts`) is not run by CI — it requires funded accounts and a live testnet deployment. It was run manually on 2026-11-23; see [`docs/testnet-proof.md`](docs/testnet-proof.md).
 
 **Soroban SDK note:** This integration uses `@stellar/stellar-sdk@^17.4.0` which ships full Soroban support (`rpc.Server`, `Contract`, `nativeToScVal`, `scValToNative`, `rpc.assembleTransaction`). The package is listed as a dependency of `@stellarflow/core` and all server and script imports use this package.
@@ -663,7 +666,9 @@ npm run build      # compile all TypeScript packages
 npm run typecheck  # type-check without emitting
 npm run lint       # ESLint
 npm test           # run all tests (see CI badge; 372 across 17 suites as of 2026-11-23)
-npm run test:coverage  # with coverage report
+npm run test:coverage  # with coverage report, enforcing each package's coverageThreshold floor
+npm run audit:prod     # HIGH/CRITICAL npm production-advisory gate (allowlist in scripts/audit_prod_deps.mjs)
+npm run audit:contracts # cargo audit gate over contracts/escrow/Cargo.lock
 ```
 
 Run a single package:

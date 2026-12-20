@@ -6,13 +6,15 @@
  * event loop without requiring async/await overhead for every statement.
  *
  * Usage:
- *   import { SqliteSessionStore, SqliteIdempotencyStore } from '@stellarflow/server';
+ *   import { SqliteSessionStore, SqliteIdempotencyStore, SqliteEscrowSessionStore } from '@stellarflow/server';
  *
  *   const sessionStore = new SqliteSessionStore('./sessions.db');
  *   const idempotencyStore = new SqliteIdempotencyStore('./sessions.db');
+ *   const escrowStore = new SqliteEscrowSessionStore('./sessions.db');
  *   // Or share one file:
  *   const store = new SqliteSessionStore('./data.db');
  *   const idem  = new SqliteIdempotencyStore('./data.db');
+ *   const escrow = new SqliteEscrowSessionStore('./data.db');
  *
  * For tests, pass ':memory:' as the path to use an in-memory database that
  * leaves no files behind.
@@ -20,6 +22,8 @@
 
 import Database from 'better-sqlite3';
 import type { SessionStore } from './session-manager';
+import type { EscrowSessionStore } from './escrow-router';
+import { generateOrderId, type EscrowCheckoutSession, type EscrowSessionStatus } from './escrow-session';
 import type { IdempotencyStore } from '@stellarflow/core';
 import type { CheckoutSession, PaymentStatus, Asset, StellarNetwork } from '@stellarflow/core';
 
@@ -122,6 +126,22 @@ export class SqliteSessionStore implements SessionStore {
     this.db.prepare('UPDATE sessions SET status = ? WHERE order_id = ?').run(status, orderId.toString());
   }
 
+  async transitionStatus(
+    orderId: bigint,
+    expectedFrom: PaymentStatus[],
+    to: PaymentStatus,
+  ): Promise<boolean> {
+    if (expectedFrom.length === 0) return false;
+    // Build parameterised IN clause: UPDATE … WHERE order_id = ? AND status IN (?,?,…)
+    const placeholders = expectedFrom.map(() => '?').join(', ');
+    const result = this.db
+      .prepare(
+        `UPDATE sessions SET status = ? WHERE order_id = ? AND status IN (${placeholders})`,
+      )
+      .run(to, orderId.toString(), ...expectedFrom) as { changes: number };
+    return result.changes > 0;
+  }
+
   async list(): Promise<CheckoutSession[]> {
     const rows = this.db.prepare('SELECT * FROM sessions').all() as Record<string, unknown>[];
     return rows.map(rowToSession);
@@ -148,6 +168,177 @@ function rowToSession(row: Record<string, unknown>): CheckoutSession {
     status: row['status'] as PaymentStatus,
     network: row['network'] as StellarNetwork,
     sessionToken: (row['session_token'] as string | null) ?? undefined,
+  };
+}
+
+// ─── SqliteEscrowSessionStore ─────────────────────────────────────────────────
+
+/**
+ * SQLite-backed EscrowSessionStore for the Soroban escrow checkout mode.
+ *
+ * Schema (created automatically on first use):
+ *   escrow_sessions (
+ *     order_id           TEXT PRIMARY KEY,  -- 64-hex on-chain order_id
+ *     session_id         TEXT NOT NULL,     -- counter stored as decimal string
+ *     payer_address      TEXT NOT NULL,
+ *     merchant_address   TEXT NOT NULL,
+ *     token_contract_id  TEXT NOT NULL,
+ *     amount             TEXT NOT NULL,     -- bigint string, stored losslessly
+ *     remaining_amount   TEXT NOT NULL,     -- bigint string
+ *     requested_timeout_ledgers INTEGER NOT NULL,
+ *     network            TEXT NOT NULL,
+ *     status             TEXT NOT NULL,
+ *     created_at         TEXT NOT NULL,     -- ISO timestamp
+ *     payer_unlock_ledger INTEGER,          -- NULL until the deposit confirms
+ *     contract_id        TEXT NOT NULL
+ *   )
+ *
+ * The sessionId counter is seeded from the highest stored session_id so a
+ * process restart never re-issues an identifier already in the database —
+ * the same guarantee SqliteSessionStore gives the classic checkout flow.
+ * Amounts stay decimal strings end to end; nothing is floated.
+ *
+ * The store opens its own connection, so it can share one database file with
+ * SqliteSessionStore / SqliteIdempotencyStore (the demo wiring passes the same
+ * SQLITE_DB_PATH to all three).
+ */
+export class SqliteEscrowSessionStore implements EscrowSessionStore {
+  private readonly db: Database.Database;
+  private sessionIdCounter: bigint;
+
+  constructor(dbPath: string) {
+    this.db = new Database(dbPath);
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS escrow_sessions (
+        order_id    TEXT PRIMARY KEY,
+        session_id  TEXT NOT NULL,
+        payer_address TEXT NOT NULL,
+        merchant_address TEXT NOT NULL,
+        token_contract_id TEXT NOT NULL,
+        amount      TEXT NOT NULL,
+        remaining_amount TEXT NOT NULL,
+        requested_timeout_ledgers INTEGER NOT NULL,
+        network     TEXT NOT NULL,
+        status      TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        payer_unlock_ledger INTEGER,
+        contract_id TEXT NOT NULL
+      )
+    `);
+    // Seed the counter from the highest stored session_id so a restart never
+    // re-issues an id already persisted.
+    const row = this.db
+      .prepare('SELECT MAX(CAST(session_id AS INTEGER)) AS max_id FROM escrow_sessions')
+      .get() as { max_id: number | null };
+    this.sessionIdCounter = row.max_id !== null ? BigInt(row.max_id) : 0n;
+  }
+
+  async create(
+    params: Omit<
+      EscrowCheckoutSession,
+      'sessionId' | 'orderId' | 'status' | 'createdAt' | 'remainingAmount'
+    >,
+  ): Promise<EscrowCheckoutSession> {
+    this.sessionIdCounter += 1n;
+    const sessionId = this.sessionIdCounter.toString();
+    const orderId = generateOrderId();
+    const createdAt = new Date().toISOString();
+    const status: EscrowSessionStatus = 'pending';
+    const remainingAmount = params.amount;
+    this.db.prepare(`
+      INSERT INTO escrow_sessions
+        (order_id, session_id, payer_address, merchant_address, token_contract_id,
+         amount, remaining_amount, requested_timeout_ledgers, network, status,
+         created_at, payer_unlock_ledger, contract_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      orderId,
+      sessionId,
+      params.payerAddress,
+      params.merchantAddress,
+      params.tokenContractId,
+      params.amount,
+      remainingAmount,
+      params.requestedTimeoutLedgers,
+      params.network,
+      status,
+      createdAt,
+      null,
+      params.contractId,
+    );
+    return {
+      ...params,
+      sessionId,
+      orderId,
+      remainingAmount,
+      status,
+      createdAt,
+    };
+  }
+
+  async get(orderId: string): Promise<EscrowCheckoutSession | undefined> {
+    const row = this.db
+      .prepare('SELECT * FROM escrow_sessions WHERE order_id = ?')
+      .get(orderId) as Record<string, unknown> | undefined;
+    return row ? rowToEscrowSession(row) : undefined;
+  }
+
+  async update(orderId: string, updates: Partial<EscrowCheckoutSession>): Promise<void> {
+    const current = await this.get(orderId);
+    if (!current) return; // unknown orderId is a no-op, matching the in-memory store
+    const merged: EscrowCheckoutSession = { ...current, ...updates };
+    this.db.prepare(`
+      UPDATE escrow_sessions
+      SET session_id = ?, payer_address = ?, merchant_address = ?, token_contract_id = ?,
+          amount = ?, remaining_amount = ?, requested_timeout_ledgers = ?, network = ?,
+          status = ?, created_at = ?, payer_unlock_ledger = ?, contract_id = ?
+      WHERE order_id = ?
+    `).run(
+      merged.sessionId,
+      merged.payerAddress,
+      merged.merchantAddress,
+      merged.tokenContractId,
+      merged.amount,
+      merged.remainingAmount,
+      merged.requestedTimeoutLedgers,
+      merged.network,
+      merged.status,
+      merged.createdAt,
+      merged.payerUnlockLedger ?? null,
+      merged.contractId,
+      orderId,
+    );
+  }
+
+  async delete(orderId: string): Promise<void> {
+    this.db.prepare('DELETE FROM escrow_sessions WHERE order_id = ?').run(orderId);
+  }
+
+  /** Close the database connection. */
+  close(): void {
+    this.db.close();
+  }
+}
+
+/** Row → EscrowCheckoutSession mapping; amounts stay decimal strings. */
+function rowToEscrowSession(row: Record<string, unknown>): EscrowCheckoutSession {
+  return {
+    sessionId: row['session_id'] as string,
+    orderId: row['order_id'] as string,
+    payerAddress: row['payer_address'] as string,
+    merchantAddress: row['merchant_address'] as string,
+    tokenContractId: row['token_contract_id'] as string,
+    amount: row['amount'] as string,
+    remainingAmount: row['remaining_amount'] as string,
+    requestedTimeoutLedgers: row['requested_timeout_ledgers'] as number,
+    network: row['network'] as StellarNetwork,
+    status: row['status'] as EscrowSessionStatus,
+    createdAt: row['created_at'] as string,
+    payerUnlockLedger:
+      row['payer_unlock_ledger'] === null || row['payer_unlock_ledger'] === undefined
+        ? undefined
+        : (row['payer_unlock_ledger'] as number),
+    contractId: row['contract_id'] as string,
   };
 }
 

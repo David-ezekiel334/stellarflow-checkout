@@ -1,8 +1,10 @@
 /**
  * horizon-listener.test.ts
  *
- * Tests for the Horizon record parser (pure unit tests, no network calls)
- * and the CursorStore implementations.
+ * Tests for the Horizon record parser (pure unit tests, no network calls),
+ * CursorStore implementations, and HorizonPaymentListener behaviour
+ * (transaction-fetch retry, cursor ordering, reconnect backoff reset,
+ * and old-stream cleanup).
  *
  * @stellar/stellar-sdk naming:
  *   'payment'                  → standard payment
@@ -17,6 +19,7 @@ import {
   parseHorizonRecord,
   InMemoryCursorStore,
   FileCursorStore,
+  HorizonPaymentListener,
 } from '../horizon-listener';
 import type { Horizon } from '@stellar/stellar-sdk';
 
@@ -393,5 +396,463 @@ describe('FileCursorStore', () => {
     const store = new FileCursorStore(cursorFile);
     await store.save(largeCursor);
     expect(await store.load()).toBe(largeCursor);
+  });
+});
+
+// ─── HorizonPaymentListener behaviour ────────────────────────────────────────
+//
+// All tests use a fake Horizon server that never makes network calls.
+// The listener is constructed with txFetchRetryDelayMs: 0 to keep tests fast.
+
+/** Build a minimal payment record with a `.transaction` stub */
+function makeStreamRecord(overrides: {
+  pagingToken?: string;
+  txHash?: string;
+  transactionFn?: () => Promise<{ memo_type?: string; memo?: string; created_at?: string }>;
+  noTransactionFn?: boolean;
+} = {}) {
+  return {
+    type: 'payment',
+    id: '1',
+    paging_token: overrides.pagingToken ?? 'pt-1',
+    transaction_hash: overrides.txHash ?? TX_HASH,
+    created_at: '2024-01-01T00:00:00Z',
+    from: CUSTOMER,
+    to: MERCHANT,
+    amount: '10.0000000',
+    asset_type: 'native',
+    // A `transaction` function that returns memo details — present unless
+    // noTransactionFn is set (simulates a record with no tx ref).
+    ...(overrides.noTransactionFn
+      ? {}
+      : {
+          transaction: overrides.transactionFn ?? jest.fn().mockResolvedValue({
+            memo_type: 'id',
+            memo: '42',
+            created_at: '2024-01-01T00:00:00Z',
+          }),
+        }),
+  };
+}
+
+/** Build a minimal listener backed by a fake Horizon server */
+function makeListener(opts: {
+  streamImpl: (callbacks: { onmessage: (r: unknown) => void; onerror: (e: unknown) => void }) => () => void;
+  cursorStore?: InMemoryCursorStore;
+  txFetchRetries?: number;
+  txFetchRetryDelayMs?: number;
+}) {
+  const cursorStore = opts.cursorStore ?? new InMemoryCursorStore();
+
+  // Fake Horizon server: payments().forAccount().cursor().stream() calls our impl
+  const fakeServer = {
+    payments: () => ({
+      forAccount: () => ({
+        cursor: () => ({
+          stream: (callbacks: { onmessage: (r: unknown) => void; onerror: (e: unknown) => void }) =>
+            opts.streamImpl(callbacks),
+        }),
+      }),
+    }),
+  };
+
+  const listener = new HorizonPaymentListener(MERCHANT, {
+    network: 'testnet',
+    cursorStore,
+    txFetchRetries: opts.txFetchRetries ?? 3,
+    txFetchRetryDelayMs: opts.txFetchRetryDelayMs ?? 0,
+  });
+
+  // Inject the fake server
+  (listener as unknown as { server: unknown }).server = fakeServer;
+
+  return { listener, cursorStore };
+}
+
+describe('HorizonPaymentListener — tx-fetch retry (#161)', () => {
+  it('emits the correct event when the transaction lookup rejects twice then succeeds', async () => {
+    // Arrange: .transaction() fails twice then returns a memo-id record
+    const txFn = jest.fn()
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({ memo_type: 'id', memo: '99', created_at: '2024-01-01T00:00:00Z' });
+
+    const record = makeStreamRecord({ transactionFn: txFn });
+
+    let onmessageCb!: (r: unknown) => void;
+    const { listener } = makeListener({
+      streamImpl: (cbs) => {
+        onmessageCb = cbs.onmessage;
+        return () => {};
+      },
+    });
+
+    const payments: unknown[] = [];
+    const errors: Error[] = [];
+    await listener.start((e) => { payments.push(e); }, (e) => { errors.push(e); });
+
+    // Fire the message
+    onmessageCb(record);
+
+    // Wait for the queue to drain (3 attempts × 0 ms delay + micro-tasks)
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(errors).toHaveLength(0);
+    expect(payments).toHaveLength(1);
+    expect((payments[0] as { memo: { type: string; value: bigint } }).memo).toEqual({
+      type: 'id',
+      value: 99n,
+    });
+    expect(txFn).toHaveBeenCalledTimes(3);
+
+    listener.stop();
+  });
+
+  it('calls onError with the tx hash and does NOT call onPayment when all retries fail', async () => {
+    const txFn = jest.fn().mockRejectedValue(new Error('horizon down'));
+
+    const record = makeStreamRecord({ txHash: 'deadbeef1234', transactionFn: txFn });
+
+    let onmessageCb!: (r: unknown) => void;
+    const { listener } = makeListener({
+      streamImpl: (cbs) => {
+        onmessageCb = cbs.onmessage;
+        return () => {};
+      },
+      txFetchRetries: 3,
+    });
+
+    const payments: unknown[] = [];
+    const errors: Error[] = [];
+    await listener.start((e) => { payments.push(e); }, (e) => { errors.push(e); });
+
+    onmessageCb(record);
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(payments).toHaveLength(0);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toContain('deadbeef1234');
+    expect(txFn).toHaveBeenCalledTimes(3);
+
+    listener.stop();
+  });
+
+  it('emits { type: "none" } for a payment that genuinely has no memo (no transaction fn)', async () => {
+    // A record with no `.transaction` function — treat as memo-less
+    const record = makeStreamRecord({ noTransactionFn: true });
+
+    let onmessageCb!: (r: unknown) => void;
+    const { listener } = makeListener({
+      streamImpl: (cbs) => {
+        onmessageCb = cbs.onmessage;
+        return () => {};
+      },
+    });
+
+    const payments: unknown[] = [];
+    const errors: Error[] = [];
+    await listener.start((e) => { payments.push(e); }, (e) => { errors.push(e); });
+
+    onmessageCb(record);
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(errors).toHaveLength(0);
+    expect(payments).toHaveLength(1);
+    expect((payments[0] as { memo: { type: string } }).memo).toEqual({ type: 'none' });
+
+    listener.stop();
+  });
+
+  it('txFetchRetries and txFetchRetryDelayMs options are respected', async () => {
+    const txFn = jest.fn().mockRejectedValue(new Error('fail'));
+    const record = makeStreamRecord({ transactionFn: txFn });
+
+    let onmessageCb!: (r: unknown) => void;
+    const { listener } = makeListener({
+      streamImpl: (cbs) => {
+        onmessageCb = cbs.onmessage;
+        return () => {};
+      },
+      txFetchRetries: 2,  // custom retry count
+      txFetchRetryDelayMs: 0,
+    });
+
+    const errors: Error[] = [];
+    await listener.start(() => {}, (e) => { errors.push(e); });
+
+    onmessageCb(record);
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Should have attempted exactly 2 times (the custom value)
+    expect(txFn).toHaveBeenCalledTimes(2);
+
+    listener.stop();
+  });
+});
+
+describe('HorizonPaymentListener — cursor ordering (#160)', () => {
+  it('does not save the cursor while the handler is still pending', async () => {
+    // Arrange: a never-resolving onPayment handler
+    let resolveHandler!: () => void;
+    const handlerPromise = new Promise<void>((res) => { resolveHandler = res; });
+
+    const record = makeStreamRecord({ pagingToken: 'pt-slow' });
+
+    let onmessageCb!: (r: unknown) => void;
+    const cursorStore = new InMemoryCursorStore();
+    const { listener } = makeListener({
+      streamImpl: (cbs) => {
+        onmessageCb = cbs.onmessage;
+        return () => {};
+      },
+      cursorStore,
+    });
+
+    await listener.start(() => handlerPromise, () => {});
+
+    onmessageCb(record);
+
+    // Give microtasks a chance to run, but do NOT resolve the handler yet
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Cursor must NOT have been saved yet
+    expect(await cursorStore.load()).toBeNull();
+
+    // Now resolve the handler and wait for the queue to drain
+    resolveHandler();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(await cursorStore.load()).toBe('pt-slow');
+
+    listener.stop();
+  });
+
+  it('saves the cursor after the handler resolves', async () => {
+    const record = makeStreamRecord({ pagingToken: 'pt-done' });
+
+    let onmessageCb!: (r: unknown) => void;
+    const cursorStore = new InMemoryCursorStore();
+    const { listener } = makeListener({
+      streamImpl: (cbs) => {
+        onmessageCb = cbs.onmessage;
+        return () => {};
+      },
+      cursorStore,
+    });
+
+    await listener.start(() => {}, () => {});
+
+    onmessageCb(record);
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(await cursorStore.load()).toBe('pt-done');
+
+    listener.stop();
+  });
+
+  it('calls onError and still advances the cursor when the handler throws', async () => {
+    const record = makeStreamRecord({ pagingToken: 'pt-throw' });
+
+    let onmessageCb!: (r: unknown) => void;
+    const cursorStore = new InMemoryCursorStore();
+    const { listener } = makeListener({
+      streamImpl: (cbs) => {
+        onmessageCb = cbs.onmessage;
+        return () => {};
+      },
+      cursorStore,
+    });
+
+    const errors: Error[] = [];
+    await listener.start(
+      () => { throw new Error('handler boom'); },
+      (e) => { errors.push(e); },
+    );
+
+    onmessageCb(record);
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toBe('handler boom');
+    // Cursor still advances so one poison event cannot block the stream
+    expect(await cursorStore.load()).toBe('pt-throw');
+
+    listener.stop();
+  });
+
+  it('processes two events in arrival order and saves cursors in order', async () => {
+    // Event 1 has a slow handler (resolves after event 2 would otherwise finish)
+    let resolveFirst!: () => void;
+    const firstDone = new Promise<void>((res) => { resolveFirst = res; });
+
+    const rec1 = makeStreamRecord({ pagingToken: 'pt-first', txHash: TX_HASH });
+    const rec2 = makeStreamRecord({ pagingToken: 'pt-second', txHash: TX_HASH + '2' });
+
+    let onmessageCb!: (r: unknown) => void;
+    const cursorStore = new InMemoryCursorStore();
+    const order: string[] = [];
+
+    const { listener } = makeListener({
+      streamImpl: (cbs) => {
+        onmessageCb = cbs.onmessage;
+        return () => {};
+      },
+      cursorStore,
+    });
+
+    await listener.start(async (event) => {
+      order.push(event.txHash);
+      if (event.txHash === TX_HASH) {
+        await firstDone;
+      }
+    }, () => {});
+
+    // Fire both messages before the first handler resolves
+    onmessageCb(rec1);
+    onmessageCb(rec2);
+
+    // Let event 2's microtasks queue up
+    await new Promise((r) => setTimeout(r, 20));
+
+    // First handler is still pending — cursor must not have moved past pt-first
+    expect(await cursorStore.load()).toBeNull();
+
+    // Unblock the first handler
+    resolveFirst();
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(order).toEqual([TX_HASH, TX_HASH + '2']);
+    // Cursors must be saved in arrival order
+    expect(await cursorStore.load()).toBe('pt-second');
+
+    listener.stop();
+  });
+});
+
+describe('HorizonPaymentListener — reconnect backoff reset (#162)', () => {
+  it('resets the reconnect delay to reconnectBaseMs after a successful message', async () => {
+    const cursorStore = new InMemoryCursorStore();
+    let onmessageCb!: (r: unknown) => Promise<void>;
+    let onerrorCb!: (e: unknown) => void;
+    let streamCallCount = 0;
+
+    const { listener } = makeListener({
+      streamImpl: (cbs) => {
+        streamCallCount++;
+        onmessageCb = cbs.onmessage as (r: unknown) => Promise<void>;
+        onerrorCb = cbs.onerror;
+        return () => {};
+      },
+      cursorStore,
+    });
+
+    // Set a known reconnectBaseMs so we can assert on the next delay
+    (listener as unknown as { opts: { reconnectBaseMs: number; reconnectMaxMs: number } }).opts.reconnectBaseMs = 100;
+    (listener as unknown as { opts: { reconnectBaseMs: number; reconnectMaxMs: number } }).opts.reconnectMaxMs = 10_000;
+
+    await listener.start(() => {}, () => {});
+
+    // 1. First error → retryCount becomes 1 → next delay would be 200 ms
+    onerrorCb(new Error('err1'));
+    await new Promise((r) => setTimeout(r, 20)); // let reconnect fire (delay=100 ms with exp 1)
+    // After 20ms the reconnect hasn't fired yet (delay=100ms) but cursorStore.load() has
+    // Let the full 100ms elapse
+    await new Promise((r) => setTimeout(r, 120));
+
+    // stream-2 should now be open (reconnect fired)
+    expect(streamCallCount).toBeGreaterThanOrEqual(2);
+
+    // 2. Trigger a successful message on the new stream — resets retryCount to 0
+    const record = makeStreamRecord({ pagingToken: 'pt-1' });
+    await onmessageCb(record);
+
+    // 3. Capture the delay used on the next error
+    const scheduledDelays: number[] = [];
+    const origSetTimeout = global.setTimeout;
+    jest.spyOn(global, 'setTimeout').mockImplementationOnce((fn, delay) => {
+      scheduledDelays.push(delay as number);
+      return origSetTimeout(fn as () => void, 0);
+    });
+
+    onerrorCb(new Error('err2'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Delay must be back to base (100 ms), not the doubled value (200 ms)
+    expect(scheduledDelays[0]).toBe(100);
+
+    jest.restoreAllMocks();
+    listener.stop();
+  });
+
+  it('calls the previous stop function exactly once before the new stream opens', async () => {
+    const cursorStore = new InMemoryCursorStore();
+    const stopCalls: string[] = [];
+    let onerrorCb!: (e: unknown) => void;
+    let streamCallCount = 0;
+
+    const { listener } = makeListener({
+      streamImpl: (cbs) => {
+        streamCallCount++;
+        onerrorCb = cbs.onerror;
+        const id = `stream-${streamCallCount}`;
+        return () => { stopCalls.push(id); };
+      },
+      cursorStore,
+    });
+
+    // Use reconnectBaseMs:0 so no real timer delay is needed
+    (listener as unknown as { opts: { reconnectBaseMs: number; reconnectMaxMs: number } }).opts.reconnectBaseMs = 0;
+    (listener as unknown as { opts: { reconnectBaseMs: number; reconnectMaxMs: number } }).opts.reconnectMaxMs = 0;
+
+    await listener.start(() => {}, () => {});
+
+    // stream-1 is now live
+    onerrorCb(new Error('oops'));
+
+    // Let the cursorStore.load() microtask and setTimeout(fn, 0) run
+    await new Promise((r) => setTimeout(r, 20));
+
+    // The old stream (stream-1) must have been stopped exactly once
+    expect(stopCalls.filter((s) => s === 'stream-1')).toHaveLength(1);
+    // A new stream (stream-2) must now be live
+    expect(streamCallCount).toBe(2);
+
+    listener.stop();
+  });
+
+  it('at most one stream is live at any time', async () => {
+    const cursorStore = new InMemoryCursorStore();
+    const liveStreams = new Set<number>();
+    let onerrorCb!: (e: unknown) => void;
+    let streamId = 0;
+
+    const { listener } = makeListener({
+      streamImpl: (cbs) => {
+        const id = ++streamId;
+        liveStreams.add(id);
+        onerrorCb = cbs.onerror;
+        return () => { liveStreams.delete(id); };
+      },
+      cursorStore,
+    });
+
+    // Use reconnectBaseMs:0 so no real timer delay is needed
+    (listener as unknown as { opts: { reconnectBaseMs: number; reconnectMaxMs: number } }).opts.reconnectBaseMs = 0;
+    (listener as unknown as { opts: { reconnectBaseMs: number; reconnectMaxMs: number } }).opts.reconnectMaxMs = 0;
+
+    await listener.start(() => {}, () => {});
+
+    expect(liveStreams.size).toBe(1);
+
+    onerrorCb(new Error('err'));
+
+    // Let the cursorStore.load() microtask and setTimeout(fn, 0) run
+    await new Promise((r) => setTimeout(r, 20));
+
+    // After reconnect exactly one stream must be live
+    expect(liveStreams.size).toBe(1);
+
+    listener.stop();
   });
 });
