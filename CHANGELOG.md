@@ -12,6 +12,22 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-20 — docs/178-extended-proof-run-2
+
+**Changes:**
+- `docs/testnet-proof.md`: removed the fabricated "Extended coverage — Run 2026-12-27" section entirely (its transaction hashes never existed on chain — two were not even valid hash lengths — its ledger era was impossible, and its terminal output contained placeholder account strings) and removed the matching fake Order C/D rows from the Run 1 transaction table. Added a real "Run 2 — extended proof (2026-12-20)" record: fresh contract deployed from committed source per `contracts/escrow/DEPLOY.md` (`CDJEV7T3ESV3RV76AAKZJLVJCPWU3BUMKTR56RCBHBZVY5SW7722MT4L`, WASM SHA-256 `abf88b1f077c2ecea142680a26b288c469556871039d7de633bb0abc4670fdbd`, 27275 bytes), deploy transaction table with Stellar Expert links, the full terminal output of the passing end-to-end script run (wrong-merchant negative check, Orders A–D including Order C with a 20-ledger timeout and Order D TTL extension), the captured decoded `getEvents` output (7 state-transition events with lowercase-verb topics), the timeout ledger arithmetic (deposit ledger 6353234 → unlock ledger 6353254 → refund ledger 6353255), and the real early-refund rejection status (HTTP 409 `TimeoutNotElapsed`, contract code 7).
+- `scripts/escrow-testnet-demo.ts`: fixed the event-inspection step, which previously filtered `getEvents` with `topics: [[orderIdTopic]]` — constraining topic position 0 (the leading `escrow` symbol) — so it always returned 0 events and exited 1 after every order had already confirmed. The step now constrains the query by `contractIds` and matches the decoded order-id topic client-side (a per-position `"*"` wildcard was tested live and silently turns the filter into a match-all, so it is deliberately not used), and prints decoded topics and event data. Updated the header's live-run status block. The script accepts `ESCROW_CONTRACT_ID` for the contract-constrained query.
+- `README.md`: rewrote the "Verified on Stellar testnet" section and Known-limitation #6 around the two real runs (2026-11-23 and 2026-12-20), listing only hashes re-verified through RPC `getTransaction` as `SUCCESS`, adding the Run 2 deploy/contract rows, recording the HTTP 409 timeout-rejection status, and noting that the earlier 2026-12-27 record was fabricated (issue #205). Reproduction steps now export `ESCROW_CONTRACT_ID` for the script run.
+- `docs/claims-audit.md`: replaced the fabricated Order C/D/event rows with real-evidence rows carrying the verified hashes, ledgers, and links; updated the run-status row and the last-updated date.
+
+**Why:** Issue #178 — the README listed Orders C and D plus event inspection under "What this does NOT prove" because no live run had covered them. The previously merged extended-coverage documentation turned out to be fabricated rather than missing (bug issue #205), so this change both executes the real run and replaces every fabricated claim with verifiable evidence.
+
+**Tests:** Live validation: the proof script ran end-to-end on 2026-12-20 with exit 0; all ten Run 2 transactions (2 deploy + 8 order transactions) were re-checked through Soroban RPC `getTransaction` and returned `SUCCESS` at the recorded ledgers; the fabricated hashes return `NOT_FOUND` (or are invalid lengths), confirming the removal was necessary. Repo checks: `npx tsc --noEmit -p scripts/tsconfig.json`, `npm run typecheck`, `npm run lint`, and `bash scripts/check_claims.sh` all pass; the four jest failures on this branch are the pre-existing main failures tracked in issue #206.
+
+**Limits:** The live script still settles full amounts only (partial settlement remains covered by CI's real-XDR tests), uses the native XLM SAC only, and `extend_escrow_ttl` emits no contract event, so the TTL extension is proven by its transaction and the post-extend `Held` status rather than by an event.
+
+closes #178
+
 ### 2026-12-27 — ci/dependabot-config-136
 
 **Changes:**
