@@ -348,22 +348,33 @@ describe('HorizonPaymentListener — onmessage handler', () => {
     expect(received).toHaveLength(1);
   });
 
-  it('handles memo-fetch failure gracefully — emits event with memo:none', async () => {
-    const listener = new HorizonPaymentListener(MERCHANT, { network: 'testnet' });
+  it('handles memo-fetch failure: calls onError with tx hash and does NOT emit a memo-less event', async () => {
+    const listener = new HorizonPaymentListener(MERCHANT, {
+      network: 'testnet',
+      txFetchRetries: 1,
+      txFetchRetryDelayMs: 0,
+    });
     const received: PaymentEvent[] = [];
+    const errors: Error[] = [];
 
-    await listener.start(async (evt) => { received.push(evt); });
+    await listener.start(
+      async (evt) => { received.push(evt); },
+      (err) => { errors.push(err); },
+    );
 
     const { onmessage } = serverFactory.current.getLastStreamOpts();
     const brokenRecord = makeRecord({
+      transaction_hash: TX_HASH,
       transaction: async () => { throw new Error('tx fetch failed'); },
     });
 
     await onmessage!(brokenRecord);
 
-    // Event should still be emitted — memo defaults to 'none' on fetch failure
-    expect(received).toHaveLength(1);
-    expect(received[0].memo).toEqual({ type: 'none' });
+    // onError must be called with the tx hash in the message
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toContain(TX_HASH);
+    // onPayment must NOT be called — a transient fetch error must not silently drop a real payment
+    expect(received).toHaveLength(0);
   });
 
   it('processes multiple sequential events and delivers them in order', async () => {

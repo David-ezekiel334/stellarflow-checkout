@@ -179,19 +179,25 @@ This is the same process used by most crypto payment processors in v1. Automated
 
 ### 5. Cursor persistence for HorizonPaymentListener
 
-**Decision:** Persist the Horizon `paging_token` to a local file after every SSE message via `FileCursorStore`.
+**Decision:** Persist the Horizon `paging_token` to a local file **after the payment handler finishes**, via `FileCursorStore`.
 
 **Problem being solved:** With `cursor: 'now'` (the default), any payment that lands while the server is down is silently missed on restart. A dropped response from Horizon does not mean the transaction failed — it means the server didn't see the SSE event. Without a persisted cursor, those events are gone.
+
+**Ordering guarantee (issue #160):** The cursor is saved *after* `onPayment` resolves, not before the transaction fetch. If the process dies between receiving the SSE event and completing `onPayment`, the restart replays the event rather than skipping it — which is the safe choice. A single promise queue (`handlerQueue`) serialises all event handlers so two concurrent events cannot save cursors out of order. When a handler throws, `onError` is called and the cursor still advances so one poison event cannot block the stream indefinitely.
+
+**Transaction-fetch retry (issue #161):** Each SSE event triggers a Horizon transaction fetch to retrieve the memo, memo type, and timestamp. This fetch is retried up to `txFetchRetries` times (default: 3) with `txFetchRetryDelayMs` delay (default: 250 ms) between attempts. If all attempts fail, the error is reported through `onError` with the transaction hash and **no event is emitted** — a transient Horizon error must not silently drop a real payment by emitting a memo-less event that PaymentProcessor would ignore. A payment that genuinely carries no memo (no `.transaction` function on the record) still produces `{ type: 'none' }` without error.
+
+**Reconnect backoff reset (issue #162):** The retry counter resets to zero on the first successful message after a (re)connect, so a series of transient errors does not permanently inflate the reconnect delay to `reconnectMaxMs`. On error, the previous stream's close function is called before opening the new one, ensuring at most one stream is live at any time.
 
 **Implementation:**
 - `CursorStore` interface with `load()` / `save()` methods (`packages/core/src/horizon-listener.ts`)
 - `InMemoryCursorStore` — default, no cross-restart durability (useful for tests)
-- `FileCursorStore` — writes the cursor synchronously (`writeFileSync`) to a plain text file after each message so the cursor survives a process crash between the message handler returning and an async write completing
-- `HorizonPaymentListener.start()` is now `async`; it calls `cursorStore.load()` before opening the stream and resumes from the saved cursor if one exists
-- On reconnect (SSE error), the cursor is re-read from the store so the reconnect also resumes from the last safe position rather than re-opening at `opts.cursor`
+- `FileCursorStore` — writes the cursor synchronously (`writeFileSync`) to a plain text file; the sync write ensures the cursor is durable even if the process is killed immediately after
+- `HorizonPaymentListener.start()` is `async`; it calls `cursorStore.load()` before opening the stream and resumes from the saved cursor if one exists
+- On reconnect (SSE error), the cursor is re-read from the store so the reconnect resumes from the last safe position rather than re-opening at `opts.cursor`
 - Demo wires `FileCursorStore` with path configurable via `CURSOR_FILE` env var (default: `horizon-cursor.txt` in the project root)
 
-**Why synchronous write:** The cursor file is a single short string (< 30 bytes). `writeFileSync` flushes before the message handler returns, ensuring the cursor is durable even if the process is killed immediately after. The sync cost is negligible for this payload size.
+**Why synchronous write:** The cursor file is a single short string (< 30 bytes). `writeFileSync` flushes before the handler returns, ensuring durability even if the process is killed immediately after. The sync cost is negligible for this payload size.
 
 ---
 
