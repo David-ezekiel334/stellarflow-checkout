@@ -18,6 +18,14 @@
  *
  * For tests, pass ':memory:' as the path to use an in-memory database that
  * leaves no files behind.
+ *
+ * WAL mode:
+ *   File databases (any path that is not ':memory:') are opened with
+ *   PRAGMA journal_mode = WAL, synchronous = NORMAL, and busy_timeout = 5000.
+ *   WAL mode is skipped for ':memory:' because SQLite does not allow it on
+ *   shared-cache in-memory databases. These settings allow multiple reader
+ *   connections to coexist with one writer without blocking, and tolerate up
+ *   to 5 seconds of write contention before returning SQLITE_BUSY.
  */
 
 import Database from 'better-sqlite3';
@@ -32,7 +40,8 @@ import type { CheckoutSession, PaymentStatus, Asset, StellarNetwork } from '@ste
 /**
  * Apply WAL journal mode and recommended pragmas to a file database.
  * Skipped for ':memory:' because SQLite does not support WAL on in-memory
- * databases.
+ * databases (attempting it is a no-op per SQLite docs, but we skip it
+ * explicitly for clarity).
  */
 function applyWalPragmas(db: Database.Database, dbPath: string): void {
   if (dbPath === ':memory:') return;
@@ -251,6 +260,7 @@ export class SqliteEscrowSessionStore implements EscrowSessionStore {
 
   constructor(dbPath: string) {
     this.db = new Database(dbPath);
+    applyWalPragmas(this.db, dbPath);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS escrow_sessions (
         order_id    TEXT PRIMARY KEY,
@@ -392,19 +402,45 @@ function rowToEscrowSession(row: Record<string, unknown>): EscrowCheckoutSession
  *
  * Schema (created automatically on first use):
  *   seen_tx_hashes (
- *     tx_hash TEXT PRIMARY KEY
+ *     tx_hash TEXT PRIMARY KEY,
+ *     seen_at INTEGER  -- Unix milliseconds; NULL for rows inserted before this column existed
  *   )
+ *
+ * Databases created before `seen_at` was added are migrated in place: a
+ * PRAGMA table_info check adds the column with
+ *   ALTER TABLE seen_tx_hashes ADD COLUMN seen_at INTEGER
+ * when it is missing, leaving every existing row's value as NULL.
+ *
+ * WAL mode is applied on file databases (see `applyWalPragmas`).
  */
 export class SqliteIdempotencyStore implements IdempotencyStore {
   private readonly db: Database.Database;
 
   constructor(dbPath: string) {
     this.db = new Database(dbPath);
+    applyWalPragmas(this.db, dbPath);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS seen_tx_hashes (
-        tx_hash TEXT PRIMARY KEY
+        tx_hash TEXT PRIMARY KEY,
+        seen_at INTEGER
       )
     `);
+    this.migrateSeenAtColumn();
+  }
+
+  /**
+   * In-place migration for databases created before seen_at existed.
+   * CREATE TABLE IF NOT EXISTS does not alter an existing table, so the column
+   * is added explicitly when the pragma reports it missing.
+   */
+  private migrateSeenAtColumn(): void {
+    const columns = this.db
+      .prepare('PRAGMA table_info(seen_tx_hashes)')
+      .all() as Array<{ name: string }>;
+    const hasSeenAt = columns.some((c) => c.name === 'seen_at');
+    if (!hasSeenAt) {
+      this.db.exec('ALTER TABLE seen_tx_hashes ADD COLUMN seen_at INTEGER');
+    }
   }
 
   async has(txHash: string): Promise<boolean> {
@@ -413,7 +449,39 @@ export class SqliteIdempotencyStore implements IdempotencyStore {
   }
 
   async record(txHash: string): Promise<void> {
-    this.db.prepare('INSERT OR IGNORE INTO seen_tx_hashes (tx_hash) VALUES (?)').run(txHash);
+    this.db
+      .prepare('INSERT OR IGNORE INTO seen_tx_hashes (tx_hash, seen_at) VALUES (?, ?)')
+      .run(txHash, Date.now());
+  }
+
+  /**
+   * Remove rows older than `olderThanMs` milliseconds ago and return the
+   * count of rows deleted.
+   *
+   * Only rows with a non-null `seen_at` are eligible. Rows inserted before the
+   * `seen_at` column existed (legacy rows with NULL) are kept indefinitely so
+   * old entries are never incorrectly re-processed.
+   *
+   * **Important:** the retention window you pass here must exceed the longest
+   * window over which your Horizon cursor might replay transactions. If the
+   * cursor is replayed up to 48 hours back, pass at least 48 × 60 × 60 × 1000
+   * (172_800_000) ms. Pruning rows that are still within the cursor replay
+   * window breaks the idempotency guarantee.
+   *
+   * Automatic pruning is intentionally not enabled by default. Call this method
+   * from a maintenance job or scheduled task at an interval that fits your
+   * operational requirements.
+   *
+   * @param olderThanMs  Delete rows whose `seen_at` is older than this many
+   *                     milliseconds ago (i.e. `seen_at < Date.now() - olderThanMs`).
+   * @returns            The number of rows deleted.
+   */
+  prune(olderThanMs: number): number {
+    const cutoff = Date.now() - olderThanMs;
+    const result = this.db
+      .prepare('DELETE FROM seen_tx_hashes WHERE seen_at IS NOT NULL AND seen_at < ?')
+      .run(cutoff) as { changes: number };
+    return result.changes;
   }
 
   /** Close the database connection. */

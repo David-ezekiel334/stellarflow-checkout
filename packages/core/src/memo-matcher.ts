@@ -20,6 +20,47 @@
 
 import type { CheckoutSession, PaymentEvent, MatchResult, Asset } from './types';
 
+// ─── Stroop conversion helpers ────────────────────────────────────────────────
+
+/** Pattern for a valid Stellar decimal amount: non-negative integer or decimal
+ *  with at most 7 fractional digits. Scientific notation (e.g. '1e-7') and
+ *  negative values are explicitly rejected. */
+const AMOUNT_PATTERN = /^\d+(\.\d{1,7})?$/;
+
+/**
+ * Convert a Stellar decimal amount string to stroops (integer units at 7dp).
+ *
+ * Accepts: '0.1', '1', '0.0000001', '100.0000000', and any value matching
+ *   ^\d+(\.\d{1,7})?$.
+ *
+ * Rejects with RangeError: scientific notation ('1e-7'), negative values ('-1'),
+ *   more than 7 decimal places ('1.00000001'), and empty string.
+ *
+ * @throws {RangeError} when `amount` does not match the strict format.
+ */
+export function toStroops(amount: string): bigint {
+  if (!AMOUNT_PATTERN.test(amount)) {
+    throw new RangeError(
+      `toStroops: invalid amount "${amount}" — must match /^\\d+(\\.\\d{1,7})?$/`,
+    );
+  }
+  const [int = '0', dec = ''] = amount.split('.');
+  const padded = dec.padEnd(7, '0').slice(0, 7);
+  return BigInt(int) * 10_000_000n + BigInt(padded);
+}
+
+/**
+ * Convert a stroop count (integer 7dp units) back to a Stellar decimal string
+ * with exactly 7 decimal places.
+ *
+ * Example: stroopsToAmount(10_000_000n) === '1.0000000'
+ */
+export function stroopsToAmount(stroops: bigint): string {
+  const int = stroops / 10_000_000n;
+  const frac = stroops % 10_000_000n;
+  return `${int}.${frac.toString().padStart(7, '0')}`;
+}
+
 // ─── Idempotency store ────────────────────────────────────────────────────────
 
 /**
@@ -86,11 +127,6 @@ export function assetsEqual(a: Asset, b: Asset): boolean {
  *   positive  → a > b
  */
 export function compareAmounts(a: string, b: string): number {
-  const toStroops = (s: string): bigint => {
-    const [int = '0', dec = ''] = s.split('.');
-    const padded = dec.padEnd(7, '0').slice(0, 7);
-    return BigInt(int) * 10_000_000n + BigInt(padded);
-  };
   const sa = toStroops(a);
   const sb = toStroops(b);
   if (sa < sb) return -1;
@@ -190,14 +226,19 @@ export async function matchPayment(
   }
 
   // ── 7. Amount checks: underpayment and overpayment ────────────────────────
-  const cmp = compareAmounts(event.amount, session.amount);
-
-  // Shared stroop converter (local — avoids re-exporting an internal helper)
-  const toStroops = (s: string): bigint => {
-    const [int = '0', dec = ''] = s.split('.');
-    const padded = dec.padEnd(7, '0').slice(0, 7);
-    return BigInt(int) * 10_000_000n + BigInt(padded);
-  };
+  // Guard against malformed on-chain amount strings. An unparseable event amount
+  // must not throw after the tx hash has already been recorded in step 4 — it
+  // returns review_required so the merchant can inspect the payment manually.
+  let cmp: number;
+  try {
+    cmp = compareAmounts(event.amount, session.amount);
+  } catch {
+    return {
+      matched: false,
+      status: 'review_required',
+      reason: `unparseable event amount: "${event.amount}"`,
+    };
+  }
 
   if (cmp < 0) {
     // Underpayment: customer sent less than quoted

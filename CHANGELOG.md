@@ -12,6 +12,21 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-20 ? feat/escrow-allow-lists-170
+
+**Changes:**
+- `packages/server/src/escrow-router.ts`: added `allowedMerchantAddresses?: string[]` and `allowedTokenContractIds?: string[]` to `EscrowRouterOptions`; `POST /api/escrow` now rejects a disallowed merchant with `403` `MERCHANT_NOT_ALLOWED` and a disallowed token with `403` `TOKEN_NOT_ALLOWED` before creating a session or building XDR. `createEscrowRouterFromEnv` reads `ESCROW_ALLOWED_MERCHANTS` / `ESCROW_ALLOWED_TOKENS` (comma-separated), validates each entry (G... merchant public key / C... token contract address) at startup and exits with a clear message on empty/invalid values; when unset on mainnet it logs a startup warning. When unset, behaviour is unchanged.
+- `packages/server/src/__tests__/escrow-router.test.ts`: added coverage for allowed merchant+token, rejected merchant (403 + no session created), rejected token (403 + no session created), backward-compatible unset behaviour, and env parsing/validation/warning cases.
+- `docs/environment.md`, `docs/api.md`, `packages/demo/.env.example`: documented the new env vars/options and the `403` error codes.
+- `README.md`: corrected the escrow trust-model paragraph to state that the server-side merchant/token pin is only as strong as the values accepted, and to document the allow-list configuration (`ESCROW_ALLOWED_MERCHANTS` / `ESCROW_ALLOWED_TOKENS`) and the mainnet startup warning.
+
+**Why:** `POST /api/escrow` accepted any caller-supplied merchant and token contract (issue #170). The server pinned the session to those values but did not constrain which values could be chosen, so a caller could create a session for an unintended merchant or a malicious SAC token. Allow-lists let operators restrict session creation to known merchants/tokens.
+
+**Tests:** Not run (not requested). Added Jest cases in `packages/server/src/__tests__/escrow-router.test.ts` covering allowed/rejected merchant and token and asserting no session is created on rejection, plus env-validation/startup-warning cases.
+
+**Limits:** Allow-lists are opt-in (unset preserves prior behaviour). The check enforces the configured values at session creation; it does not change on-chain contract behaviour or wallet-side validation. No runtime/tests were executed in this environment.
+
+
 ### 2026-12-20 — ci/179-audits-coverage-thresholds
 
 **Changes:**
