@@ -141,6 +141,7 @@ factory (with HMAC-SHA256 signing) is tracked as a v0.5 roadmap item — see
 | Underpayment | `payment.underpayment` | `review_required` | Contact customer, request top-up or issue refund |
 | Wrong asset | `payment.review_required` | `review_required` | Return funds manually; see refund story below |
 | Expired quote | `payment.review_required` | `review_required` | Verify current price; if acceptable, fulfil manually |
+| Additional payment for already-terminal session (`paid`, `overpaid`, `underpayment`, `wrong_asset`, `review_required`) | `payment.review_required` | unchanged | Inspect the second payment; refund if duplicate or unexpected |
 
 **Overpayment design decision:**
 

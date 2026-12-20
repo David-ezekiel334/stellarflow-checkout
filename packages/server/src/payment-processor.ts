@@ -52,6 +52,34 @@ export class PaymentProcessor {
       return;
     }
 
+    // For terminal statuses where the merchant may still want to know about
+    // additional money arriving (paid, overpaid, underpayment, wrong_asset,
+    // review_required), run matchPayment for idempotency + relevance checking
+    // and fire a review webhook if the payment is new and related. The stored
+    // status is never changed — this is a notification-only path.
+    const terminalReviewStatuses: ReadonlySet<string> = new Set([
+      'paid', 'overpaid', 'underpayment', 'wrong_asset', 'review_required',
+    ]);
+
+    if (terminalReviewStatuses.has(session.status)) {
+      const result = await matchPayment(session, event, this.store, Date.now(), {
+        amountToleranceStroops: this.toleranceStroops,
+      });
+      // Fire a review webhook only when the payment is new (not duplicate) and
+      // is actually related to this session (not a memo mismatch or wrong dest).
+      // 'pending' result covers memo mismatch, duplicate, and destination mismatch —
+      // those produce nothing.
+      if (result.status !== 'pending') {
+        await this.sessionManager.fireReviewWebhookOnly(
+          session.orderId,
+          event.txHash,
+          `additional payment received for session in status "${session.status}"`,
+          'review_required',
+        );
+      }
+      return;
+    }
+
     // Process pending, submitting, and expired sessions.
     // 'submitting' means the tx was sent to Horizon via the in-browser path and
     // we are waiting for the SSE listener to confirm it on-chain.
