@@ -183,7 +183,7 @@ After the deposit transaction confirms on-chain, `getEscrow()` is called and the
 - Partial settlement is amount-only — release/refund take a single amount per call; there is no multi-party split or arbitrary beneficiary list
 - No third-party arbitration — if merchant claims fulfilment and payer disagrees, payer must wait for timeout
 - Single token per order — one SAC token contract per escrow
-- Session store is in-memory — server restart loses escrow session state (same limitation as classic checkout)
+- Session store is selectable: escrow sessions default to an in-memory store and move to SQLite (`ESCROW_SESSION_STORE=sqlite`, sharing `SQLITE_DB_PATH`) when they must survive restarts; the classic checkout store keeps its own `SESSION_STORE` switch
 - The contract is exercised in CI (fmt, clippy, tests, WASM build — see the Contracts CI badge above). The full signed-transaction demo (`scripts/escrow-testnet-demo.ts`) is not run by CI — it requires funded accounts and a live testnet deployment. It was run manually on 2026-11-23; see [`docs/testnet-proof.md`](docs/testnet-proof.md).
 
 **Soroban SDK note:** This integration uses `@stellar/stellar-sdk@^17.4.0` which ships full Soroban support (`rpc.Server`, `Contract`, `nativeToScVal`, `scValToNative`, `rpc.assembleTransaction`). The package is listed as a dependency of `@stellarflow/core` and all server and script imports use this package.

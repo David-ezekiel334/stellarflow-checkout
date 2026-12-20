@@ -26,7 +26,11 @@
 import request from 'supertest';
 import { resolveDemoConfig } from '../config';
 import { buildDemoApp } from '../app';
-import { InMemorySessionStore } from '@stellarflow/server';
+import {
+  InMemorySessionStore,
+  InMemoryEscrowSessionStore,
+  SqliteEscrowSessionStore,
+} from '@stellarflow/server';
 import type { DemoConfig } from '../config';
 import type { PaymentEvent } from '@stellarflow/core';
 import type { PriceSource } from '@stellarflow/core';
@@ -81,6 +85,18 @@ describe('resolveDemoConfig', () => {
     expect(cfg.sessionSweepIntervalMs).toBe(60000);
     expect(cfg.network).toBe('testnet');
     expect(cfg.merchantAddress).toBe(MERCHANT);
+  });
+
+  test('escrowSessionStore defaults to memory, parses sqlite, and coerces anything else', () => {
+    expect(resolveDemoConfig(MINIMAL_ENV).escrowSessionStore).toBe('memory');
+    expect(
+      resolveDemoConfig({ ...MINIMAL_ENV, ESCROW_SESSION_STORE: 'sqlite' }).escrowSessionStore,
+    ).toBe('sqlite');
+    // Mirrors the SESSION_STORE coercion: unknown values fall back to memory
+    // rather than exiting, so a typo never takes the server down.
+    expect(
+      resolveDemoConfig({ ...MINIMAL_ENV, ESCROW_SESSION_STORE: 'redis' }).escrowSessionStore,
+    ).toBe('memory');
   });
 });
 
@@ -237,6 +253,62 @@ describe('buildDemoApp single-instance session wiring', () => {
     'same test passes with SESSION_STORE=sqlite and :memory: path',
     async () => {
       await runSingleInstanceTest({ sessionStore: 'sqlite', sqliteDbPath: ':memory:' });
+    },
+  );
+
+  // ─── ESCROW_SESSION_STORE wiring (#176) ─────────────────────────────────────
+
+  test(
+    'ESCROW_SESSION_STORE=sqlite builds a SqliteEscrowSessionStore into the escrow router and reports it on /health',
+    async () => {
+      const { app, cleanup } = buildDemoApp(
+        minimalConfig({ escrowSessionStore: 'sqlite', sqliteDbPath: ':memory:' }),
+        { priceSource: mockPriceSource },
+      );
+      cleanups.push(cleanup);
+      const res = await request(app).get('/health');
+      expect(res.status).toBe(200);
+      expect(res.body.sessionStore).toBe('memory');
+      expect(res.body.escrowSessionStore).toBe('sqlite');
+    },
+  );
+
+  test(
+    'an injected escrow session store is used as-is and stays usable after cleanup',
+    async () => {
+      const injected = new InMemoryEscrowSessionStore();
+      const { app, cleanup } = buildDemoApp(minimalConfig({}), {
+        priceSource: mockPriceSource,
+        escrowSessionStore: injected,
+      });
+      cleanups.push(cleanup);
+
+      const healthRes = await request(app).get('/health');
+      expect(healthRes.status).toBe(200);
+
+      // cleanup() closes only stores the app created itself — the injected
+      // instance must survive it (the test owns its lifecycle).
+      cleanup();
+      const session = await injected.create({
+        payerAddress: PAYER,
+        merchantAddress: MERCHANT,
+        tokenContractId: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+        amount: '100',
+        requestedTimeoutLedgers: 0,
+        network: 'testnet',
+        contractId: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM',
+      });
+      expect((await injected.get(session.orderId))?.status).toBe('pending');
+      await injected.delete(session.orderId);
+    },
+  );
+
+  test(
+    'SqliteEscrowSessionStore is exported and closable from the demo package graph',
+    () => {
+      const store = new SqliteEscrowSessionStore(':memory:');
+      store.close();
+      expect(typeof store.close).toBe('function');
     },
   );
 

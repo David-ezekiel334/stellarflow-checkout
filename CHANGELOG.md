@@ -12,6 +12,25 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-20 — feat/176-persistent-escrow-session-store
+
+**Changes:**
+- `packages/server/src/escrow-router.ts`: extracted the `EscrowSessionStore` interface (`create`, `get`, `update`, `delete`) and renamed the concrete class to `InMemoryEscrowSessionStore`. Every store call site in the router is now awaited, so implementations may be synchronous or database-backed. `createEscrowRouterFromEnv` takes an options object with `releaseApiKey` and an injectable `sessionStore` so callers that own database lifecycles (the demo app) can pass a persistent store.
+- `packages/server/src/sqlite-store.ts`: added `SqliteEscrowSessionStore` implementing the interface against the shared SQLite database file. Amounts are stored as exact decimal strings (never floated), the `sessionId` counter is seeded from the highest persisted `session_id` so a restart never re-issues an identifier, `payer_unlock_ledger` round-trips as nullable, and `update` of an unknown orderId is a no-op matching the in-memory behaviour.
+- `packages/demo/src/config.ts`, `app.ts`, `server.ts`, `.env.example`: added `ESCROW_SESSION_STORE=memory|sqlite` (default `memory`, unknown values coerce to `memory` mirroring `SESSION_STORE`). The SQLite backend reuses `SQLITE_DB_PATH`, so the escrow, classic-session, and idempotency stores share one database file. `/health` reports the selected escrow session store backend. Cleanup closes only stores the app created; injected stores keep their owner's lifecycle. The router's in-flight duplicate-submit guard deliberately stays in process memory.
+- `packages/server/src/__tests__/escrow-session-store.test.ts` (new): shared contract suite (create/get/update/delete semantics, orderId shape, sessionId monotonicity, amount fidelity beyond `Number.MAX_SAFE_INTEGER`, nullable unlock ledger) run against both implementations, plus SQLite restart simulations (session survives close + reopen; counter seeded from the highest stored value).
+- `packages/server/src/__tests__/escrow-router.test.ts`: existing suites now run against `InMemoryEscrowSessionStore` unchanged; added a restart test that creates a session through one router instance, closes the store, reopens it, and drives the same session through deposit submit and release submit to `fulfilled` across separate router instances; added a 404 check for unknown ids against the SQLite backend.
+- `packages/demo/src/__tests__/app.test.ts`: config parsing for `ESCROW_SESSION_STORE`, `/health` reporting for the sqlite backend, and injected-store lifecycle ownership tests.
+- `README.md` (escrow limitation list), `ARCHITECTURE.md` (new "Escrow session store" section), `SECURITY.md` (session store persistence), `docs/environment.md`, `docs/claims-audit.md`: documented the selectable store, the restart semantics, and the updated evidence rows.
+
+**Why:** Issue #176 — escrow sessions lived in an in-memory `Map`, so a server restart lost them. On-chain funds stayed safe inside the contract, but the server could no longer validate submits or settle those orders. The concrete class with private fields also blocked any alternative implementation.
+
+**Tests:** `npm test` (full jest suite including the new shared-contract and restart suites), `npm run typecheck`, `npm run lint`, and `bash scripts/check_claims.sh` (199 rows) all pass. The existing escrow router tests pass unchanged against the renamed in-memory store.
+
+**Limits:** The in-flight submit guard remains per-process, so concurrent submits to the same order through two server processes are not serialized by the store. No migration tooling is provided for pre-existing in-memory sessions (there was nothing persistent to migrate from).
+
+closes #176
+
 ### 2026-12-27 — ci/dependabot-config-136
 
 **Changes:**

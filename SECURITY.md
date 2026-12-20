@@ -343,9 +343,9 @@ The same structural checks apply to release and refund submit endpoints (method 
 
 ### Session store persistence
 
-The escrow session store is in-memory. A server restart loses all session state. If a deposit was submitted successfully but the server restarts before the session is updated to `deposited`, the on-chain funds are still safe (held by the contract), but the server will lose knowledge of the session. The `GET /api/escrow/:id` endpoint reconciles with on-chain state, but only if the session object still exists in memory.
+The escrow session store is pluggable (`EscrowSessionStore`): the default `InMemoryEscrowSessionStore` keeps sessions in process memory, and `SqliteEscrowSessionStore` persists them to the SQLite database selected with `ESCROW_SESSION_STORE=sqlite` (it reuses `SQLITE_DB_PATH`, sharing the file with the classic session and idempotency stores). With the SQLite backend a server restart keeps every escrow session — including sessions whose deposit was confirmed but not yet settled — so submits can still be validated and settled against those orders. Amounts are stored as exact decimal strings and the session-id counter is seeded from the highest persisted value, so a restart never re-issues an identifier.
 
-**Mitigation for production:** Replace the in-memory store with a persistent store (SQLite, Postgres) — the same recommendation applies to the classic `SessionStore`.
+With the in-memory default a restart loses session state. On-chain funds remain safe inside the escrow contract, but the server no longer knows those sessions and cannot validate submits for them; `GET /api/escrow/:id` reconciles only sessions that still exist in the store. The same trade-off applies to the classic `SessionStore` (`SESSION_STORE=memory|sqlite`). For production, select the SQLite backend for both stores (or provide your own `EscrowSessionStore` implementation against Postgres or similar) and back `SQLITE_DB_PATH` with a persistent volume.
 
 ### Rate limiting
 

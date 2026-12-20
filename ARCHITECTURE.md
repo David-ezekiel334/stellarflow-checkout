@@ -454,6 +454,29 @@ The `SorobanRpcClient` interface is injected, allowing full mock coverage in tes
 without real network calls. The non-custodial invariant is preserved: all signing
 happens in the caller's wallet — the server never holds keys.
 
+### Escrow session store
+
+Escrow sessions live behind the `EscrowSessionStore` interface
+(`escrow-router.ts`): `create`, `get`, `update`, `delete`, each awaited by the
+router so backends may be synchronous or database-backed. Two implementations
+ship:
+
+- `InMemoryEscrowSessionStore` — per-router `Map`, the default. A restart loses
+  sessions; the on-chain escrow records are unaffected but the server can no
+  longer validate submits or settle those orders.
+- `SqliteEscrowSessionStore` (`sqlite-store.ts`) — persists sessions to the
+  SQLite file selected by `ESCROW_SESSION_STORE=sqlite`, reusing
+  `SQLITE_DB_PATH` so the escrow, classic-session, and idempotency stores share
+  one database. Amounts are stored as exact decimal strings, and the sessionId
+  counter is seeded from the highest persisted value so a restart never
+  re-issues an identifier. Sessions created before a restart remain submittable
+  and settleable afterwards.
+
+The router's in-flight duplicate-submit guard stays in process memory by
+design: it only needs to serialize concurrent requests within one process, and
+persisting it would add a distributed-lock problem the HTTP surface does not
+need.
+
 ### Session ID → order_id mapping
 
 The escrow contract uses `BytesN<32>` for order IDs. The TypeScript layer derives
