@@ -195,12 +195,26 @@ the XDR without submitting anything.
 | `400` | Transaction does not have exactly one operation |
 | `400` | Operation is not a payment |
 | `400` | Destination, asset, or amount does not match the session |
-| `400` | Horizon rejected the transaction |
+| `400` | Horizon rejected the transaction (see error codes below) |
 | `400` | `orderId` is not a valid integer |
 | `404` | Session not found |
 | `409` | Session is not in `pending` state |
 | `410` | Session quote has expired |
 | `500` | Internal server error |
+
+When Horizon rejects the transaction the response body includes a `code` field
+with one of the following stable values, and a `detail.resultCodes` object
+carrying the raw Horizon `transaction` and `operations` result codes for
+diagnostics:
+
+| `code` | Horizon `result_codes` |
+|--------|-----------------------|
+| `INSUFFICIENT_BALANCE` | `tx_insufficient_balance` or `op_underfunded` |
+| `BAD_SEQUENCE` | `tx_bad_seq` |
+| `NO_TRUSTLINE` | `op_no_trust` |
+| `TX_EXPIRED` | `tx_too_late` |
+| `DESTINATION_MISSING` | `op_no_destination` |
+| `SUBMISSION_FAILED` | any other Horizon result code |
 
 ---
 

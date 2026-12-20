@@ -40,6 +40,7 @@ import {
 import type { SessionManager } from './session-manager';
 import { timingSafeEqualStrings } from './auth';
 import { buildPaymentTx } from './tx-builder';
+import { mapHorizonSubmitError } from './horizon-error';
 
 // ─── Shared error helper ───────────────────────────────────────────────────────
 
@@ -434,6 +435,17 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      const mapped = mapHorizonSubmitError(err);
+      if (mapped) {
+        sendApiError(
+          res,
+          mapped.status,
+          mapped.message,
+          mapped.code,
+          mapped.resultCodes ? { resultCodes: mapped.resultCodes } : undefined,
+        );
+        return;
+      }
       if (message.includes('transaction') || message.includes('horizon')) {
         sendApiError(res, 400, `Transaction submission failed: ${message}`);
         return;
