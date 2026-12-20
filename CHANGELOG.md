@@ -12,6 +12,21 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-27 — fix/demo-horizon-listener-session-store-158
+
+**Changes:**
+- `packages/demo/src/app.ts`: `DemoApp` return type extended with `sessionManager: SessionManager` and `paymentProcessor: PaymentProcessor`. `buildDemoApp` now includes both in the returned object so callers share the single wired instances rather than constructing their own. The `void paymentProcessor` placeholder comment is removed.
+- `packages/demo/src/server.ts`: rewired to use the `paymentProcessor` returned by `buildDemoApp` for the Horizon listener callback. The duplicate construction of `InMemorySessionStore` / `SqliteSessionStore` / `SqliteIdempotencyStore` / `SessionManager` / `PaymentProcessor` in `server.ts` is removed entirely. The misleading comment "we need a fresh one here because buildDemoApp does not expose its internal instances" is gone. `shutdown()` now calls only `cleanup()` (which handles store closure) and `listener.stop()` — no extra SQLite close calls.
+- `packages/demo/src/__tests__/app.test.ts`: added `describe('buildDemoApp single-instance session wiring')` with three tests: (1) POST /api/checkout → paymentProcessor.process → GET reports paid (InMemorySessionStore), (2) same with SESSION_STORE=sqlite and :memory: path, (3) a registered webhook handler fires exactly once with payment.confirmed.
+
+**Why:** Issue #158 — `server.ts` constructed its own `InMemorySessionStore` / `SessionManager` / `PaymentProcessor` independently of the ones `buildDemoApp` created. With the default in-memory store the listener's store was always empty, so every on-chain payment was silently dropped; with SQLite the listener wrote to the shared file but `SessionManager`'s registered webhook handlers never fired for listener-driven payments.
+
+**Tests:** `npm run lint`, `npm run typecheck`, `npm test -- --testPathPattern='packages/demo'` — 12 passed, 0 failed. Full suite baseline unchanged (pre-existing 3 failures in `horizon-listener-integration.test.ts` are on `main`).
+
+**Limits:** The fix ensures one store and one `PaymentProcessor` per process. The underlying Horizon listener connection and cursor persistence are unchanged. The SQLite `:memory:` path used in tests does not persist across process restarts, which is expected test behaviour.
+
+closes #158
+
 ### 2025-07-15 — docs/readme-architecture-fixes-133
 
 **Changes:**

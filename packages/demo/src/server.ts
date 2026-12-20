@@ -22,13 +22,6 @@
 
 import 'dotenv/config';
 import { FileCursorStore, HorizonPaymentListener } from '@stellarflow/core';
-import {
-  InMemorySessionStore,
-  SqliteSessionStore,
-  SqliteIdempotencyStore,
-  SessionManager,
-  PaymentProcessor,
-} from '@stellarflow/server';
 import { resolveDemoConfig } from './config';
 import { buildDemoApp } from './app';
 
@@ -44,7 +37,11 @@ try {
 
 // ─── Build app ────────────────────────────────────────────────────────────────
 
-const { app, cleanup } = buildDemoApp(config);
+// buildDemoApp constructs exactly one session store, one SessionManager, and one
+// PaymentProcessor. We use the returned paymentProcessor directly so the Horizon
+// listener writes payment events into the same store and SessionManager that the
+// HTTP routes read from — there is no second disconnected store.
+const { app, cleanup, paymentProcessor } = buildDemoApp(config);
 
 // ─── Horizon listener ─────────────────────────────────────────────────────────
 
@@ -59,23 +56,6 @@ const listener = new HorizonPaymentListener(config.merchantAddress, {
   cursorStore,
 });
 
-// Reconstruct a PaymentProcessor wired to the same session store that
-// buildDemoApp created. We need a fresh one here because buildDemoApp does not
-// expose its internal instances — the Horizon listener is a startup concern.
-const _internalStore: InMemorySessionStore | SqliteSessionStore =
-  config.sessionStore === 'sqlite'
-    ? new SqliteSessionStore(config.sqliteDbPath)
-    : new InMemorySessionStore();
-const _internalIdempotencyStore: SqliteIdempotencyStore | undefined =
-  config.sessionStore === 'sqlite'
-    ? new SqliteIdempotencyStore(config.sqliteDbPath)
-    : undefined;
-const _sessionManager = new SessionManager(_internalStore);
-const _paymentProcessor = new PaymentProcessor(
-  _sessionManager,
-  _internalIdempotencyStore ? { idempotencyStore: _internalIdempotencyStore } : {},
-);
-
 // start() is async — it reads the saved cursor before opening the stream.
 (async () => {
   await listener.start(
@@ -83,7 +63,7 @@ const _paymentProcessor = new PaymentProcessor(
       console.log(
         `[horizon] payment event: tx=${event.txHash} amount=${event.amount} memo=${JSON.stringify(event.memo)}`,
       );
-      await _paymentProcessor.process(event);
+      await paymentProcessor.process(event);
     },
     (err) => {
       console.error('[horizon] listener error:', err.message);
@@ -114,12 +94,10 @@ const server = app.listen(config.port, () => {
 // ─── Graceful shutdown ────────────────────────────────────────────────────────
 
 function shutdown(): void {
+  // cleanup() clears the sweep interval and closes any SQLite stores that
+  // buildDemoApp opened. The listener is stopped separately.
   cleanup();
   listener.stop();
-  if (config.sessionStore === 'sqlite') {
-    (_internalStore as SqliteSessionStore).close();
-    _internalIdempotencyStore?.close();
-  }
   server.close(() => process.exit(0));
 }
 
