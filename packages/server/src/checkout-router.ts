@@ -36,6 +36,7 @@ import {
   USDC_ISSUERS,
   HORIZON_URLS,
   NETWORK_PASSPHRASES,
+  toStroops,
 } from '@stellarflow/core';
 import type { SessionManager } from './session-manager';
 import { timingSafeEqualStrings } from './auth';
@@ -403,9 +404,17 @@ export function createCheckoutRouter(opts: CheckoutRouterOptions): Router {
         return;
       }
 
-      // Validate amount — normalise to 7dp for comparison
-      const normalise = (s: string) => parseFloat(s).toFixed(7);
-      if (normalise(paymentOp.amount) !== normalise(session.amount)) {
+      // Validate amount — use toStroops for exact fixed-point comparison
+      let sessionStroops: bigint;
+      let opStroops: bigint;
+      try {
+        sessionStroops = toStroops(session.amount);
+        opStroops = toStroops(paymentOp.amount);
+      } catch {
+        sendApiError(res, 400, `Transaction amount mismatch: expected ${session.amount}, got ${paymentOp.amount}`);
+        return;
+      }
+      if (opStroops !== sessionStroops) {
         sendApiError(res, 400, `Transaction amount mismatch: expected ${session.amount}, got ${paymentOp.amount}`);
         return;
       }
