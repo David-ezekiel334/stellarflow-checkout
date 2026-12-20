@@ -1397,11 +1397,14 @@ export function createEscrowRouterFromEnv(network: StellarNetwork, releaseApiKey
   const rpcUrl = process.env['SOROBAN_RPC_URL'] ?? SOROBAN_RPC_URLS[network];
   const isProd = process.env['NODE_ENV'] === 'production';
 
+  // Resolve the release key: explicit argument takes priority, then RELEASE_API_KEY env var.
+  const resolvedReleaseApiKey = releaseApiKey ?? process.env['RELEASE_API_KEY'];
+
   if (!contractId) {
     console.warn('[escrow] ESCROW_CONTRACT_ID is not set. Escrow routes will return 503.');
   }
 
-  if (isProd && !releaseApiKey) {
+  if (isProd && !resolvedReleaseApiKey) {
     console.warn(
       '[escrow] WARNING: RELEASE_API_KEY is not set in production. ' +
       'Release and refund endpoints will return 503 until it is configured. ' +
@@ -1428,7 +1431,7 @@ export function createEscrowRouterFromEnv(network: StellarNetwork, releaseApiKey
   return createEscrowRouter({
     contractId,
     network,
-    releaseApiKey,
+    releaseApiKey: resolvedReleaseApiKey,
     rpcClient: contractId ? new HttpSorobanRpcClient(rpcUrl, network) : undefined,
     ...(defaultTimeoutLedgers !== undefined ? { defaultTimeoutLedgers } : {}),
   });
