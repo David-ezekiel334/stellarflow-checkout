@@ -212,6 +212,18 @@ export interface EscrowRouterOptions {
   defaultTimeoutLedgers?: number;
   /** Inject a custom session store (in-memory or SQLite) for testing or persistence. If omitted, a fresh in-memory store is created. */
   sessionStore?: EscrowSessionStore;
+  /**
+   * When set, only these merchant Stellar addresses (G...) are accepted by
+   * POST /api/escrow. Requests naming any other merchant are rejected with
+   * 403 MERCHANT_NOT_ALLOWED before a session is created.
+   */
+  allowedMerchantAddresses?: string[];
+  /**
+   * When set, only these token contract addresses (C...) are accepted by
+   * POST /api/escrow. Requests naming any other token are rejected with
+   * 403 TOKEN_NOT_ALLOWED before a session is created.
+   */
+  allowedTokenContractIds?: string[];
 }
 
 const MIN_TIMEOUT_LEDGERS = 1;
@@ -1480,6 +1492,48 @@ export function createEscrowRouterFromEnv(
     defaultTimeoutLedgers = parsed;
   }
 
+  const parseAllowList = (
+    raw: string | undefined,
+    envName: string,
+    kind: 'account' | 'contract',
+  ): string[] | undefined => {
+    if (raw === undefined) return undefined;
+    const values = raw.split(',').map((v) => v.trim()).filter((v) => v.length > 0);
+    if (values.length === 0) {
+      console.error(`[escrow] ${envName} is set but contains no valid entries. Exiting.`);
+      process.exit(1);
+    }
+    for (const value of values) {
+      const valid = kind === 'account' ? StrKey.isValidEd25519PublicKey(value) : StrKey.isValidContract(value);
+      if (!valid) {
+        const expected = kind === 'account' ? 'Stellar public key (G...)' : 'Stellar contract address (C...)';
+        console.error(`[escrow] ${envName} contains an invalid ${expected}: "${value}". Exiting.`);
+        process.exit(1);
+      }
+    }
+    return values;
+  };
+
+  const allowedMerchantAddresses = parseAllowList(
+    process.env['ESCROW_ALLOWED_MERCHANTS'],
+    'ESCROW_ALLOWED_MERCHANTS',
+    'account',
+  );
+  const allowedTokenContractIds = parseAllowList(
+    process.env['ESCROW_ALLOWED_TOKENS'],
+    'ESCROW_ALLOWED_TOKENS',
+    'contract',
+  );
+
+  if (network === 'mainnet') {
+    if (!allowedMerchantAddresses) {
+      console.warn('[escrow] WARNING: ESCROW_ALLOWED_MERCHANTS is not set on mainnet. Any merchant address will be accepted.');
+    }
+    if (!allowedTokenContractIds) {
+      console.warn('[escrow] WARNING: ESCROW_ALLOWED_TOKENS is not set on mainnet. Any token contract will be accepted.');
+    }
+  }
+
   return createEscrowRouter({
     contractId,
     network,
@@ -1487,6 +1541,8 @@ export function createEscrowRouterFromEnv(
     rpcClient: contractId ? new HttpSorobanRpcClient(rpcUrl, network) : undefined,
     sessionStore: opts.sessionStore,
     ...(defaultTimeoutLedgers !== undefined ? { defaultTimeoutLedgers } : {}),
+    ...(allowedMerchantAddresses ? { allowedMerchantAddresses } : {}),
+    ...(allowedTokenContractIds ? { allowedTokenContractIds } : {}),
   });
 }
 

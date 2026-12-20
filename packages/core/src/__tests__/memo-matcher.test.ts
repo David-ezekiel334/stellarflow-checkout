@@ -10,6 +10,8 @@ import {
   InMemoryIdempotencyStore, 
   assetsEqual,
   compareAmounts,
+  toStroops,
+  stroopsToAmount,
 } from '../memo-matcher';
 import type { CheckoutSession, PaymentEvent } from '../types';
 
@@ -406,5 +408,78 @@ describe('InMemoryIdempotencyStore', () => {
     store.clear();
     expect(await store.has('myhash')).toBe(false);
     expect(store.size()).toBe(0);
+  });
+});
+
+// ─── toStroops ────────────────────────────────────────────────────────────────
+
+describe('toStroops', () => {
+  it('converts 0.1 to 1_000_000 stroops', () => {
+    expect(toStroops('0.1')).toBe(1_000_000n);
+  });
+
+  it('converts 1 to 10_000_000 stroops', () => {
+    expect(toStroops('1')).toBe(10_000_000n);
+  });
+
+  it('converts 0.0000001 (1 stroop) correctly', () => {
+    expect(toStroops('0.0000001')).toBe(1n);
+  });
+
+  it('converts the maximum int64 stroop amount', () => {
+    // 9223372036854775807 stroops = 922337203685.4775807 XLM
+    // We test the round-trip via a large-but-exact decimal string
+    expect(toStroops('922337203685.4775807')).toBe(9_223_372_036_854_775_807n);
+  });
+
+  it('rejects scientific notation (1e-7)', () => {
+    expect(() => toStroops('1e-7')).toThrow(RangeError);
+  });
+
+  it('rejects negative values (-1)', () => {
+    expect(() => toStroops('-1')).toThrow(RangeError);
+  });
+
+  it('rejects eight decimal places', () => {
+    expect(() => toStroops('1.00000001')).toThrow(RangeError);
+  });
+
+  it('rejects empty string', () => {
+    expect(() => toStroops('')).toThrow(RangeError);
+  });
+});
+
+// ─── stroopsToAmount ──────────────────────────────────────────────────────────
+
+describe('stroopsToAmount', () => {
+  it('converts 10_000_000 stroops to "1.0000000"', () => {
+    expect(stroopsToAmount(10_000_000n)).toBe('1.0000000');
+  });
+
+  it('converts 1 stroop to "0.0000001"', () => {
+    expect(stroopsToAmount(1n)).toBe('0.0000001');
+  });
+
+  it('round-trips with toStroops', () => {
+    const original = '100.0000000';
+    expect(stroopsToAmount(toStroops(original))).toBe(original);
+  });
+});
+
+// ─── matchPayment — unparseable event amount ───────────────────────────────────
+
+describe('matchPayment — unparseable event amount', () => {
+  it('returns review_required for a malformed event amount without throwing', async () => {
+    const store = new InMemoryIdempotencyStore();
+    const session = makeSession({ amount: '100.0000000' });
+    // Simulate a malformed Horizon amount (scientific notation, negative, etc.)
+    const event = makeEvent({ amount: '1e-7' });
+
+    const result = await matchPayment(session, event, store, NOW);
+    expect(result.matched).toBe(false);
+    expect(result.status).toBe('review_required');
+    expect((result as { reason: string }).reason).toContain('unparseable');
+    // The tx hash must have been recorded before the amount check (step 4)
+    expect(await store.has(event.txHash)).toBe(true);
   });
 });

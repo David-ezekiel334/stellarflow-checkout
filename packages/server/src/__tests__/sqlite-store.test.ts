@@ -29,6 +29,29 @@ function makeSession(orderId: bigint, overrides: Partial<CheckoutSession> = {}):
   };
 }
 
+// ─── SqliteSessionStore — WAL mode ───────────────────────────────────────────
+
+describe('SqliteSessionStore — WAL mode', () => {
+  it('activates WAL journal_mode on a temp file database', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-wal-sess-'));
+    const dbPath = path.join(dir, 'sessions.db');
+    try {
+      const store = new SqliteSessionStore(dbPath);
+      const db = (store as unknown as { db: Database.Database }).db;
+      const row = db.pragma('journal_mode') as Array<{ journal_mode: string }>;
+      expect(row[0].journal_mode).toBe('wal');
+      store.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips WAL for :memory: (no error)', () => {
+    const store = new SqliteSessionStore(':memory:');
+    store.close();
+  });
+});
+
 // ─── SqliteSessionStore ───────────────────────────────────────────────────────
 
 describe('SqliteSessionStore', () => {
@@ -310,5 +333,125 @@ describe('SqliteIdempotencyStore', () => {
     const hashes = ['aaa', 'bbb', 'ccc'];
     for (const h of hashes) await store.record(h);
     for (const h of hashes) expect(await store.has(h)).toBe(true);
+  });
+});
+
+// ─── SqliteIdempotencyStore — WAL mode ────────────────────────────────────────
+
+describe('SqliteIdempotencyStore — WAL mode', () => {
+  it('activates WAL journal_mode on a temp file database', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-wal-'));
+    const dbPath = path.join(dir, 'idem.db');
+    try {
+      const store = new SqliteIdempotencyStore(dbPath);
+      // Inspect the journal_mode via a raw Database connection opened on the same file
+      const db = (store as unknown as { db: Database.Database }).db;
+      const row = db.pragma('journal_mode') as Array<{ journal_mode: string }>;
+      expect(row[0].journal_mode).toBe('wal');
+      store.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips WAL for :memory: (no error)', () => {
+    // If applyWalPragmas throws on :memory: this test fails
+    const store = new SqliteIdempotencyStore(':memory:');
+    store.close();
+  });
+});
+
+// ─── SqliteIdempotencyStore — seen_at migration ───────────────────────────────
+
+describe('SqliteIdempotencyStore — seen_at migration', () => {
+  it('adds seen_at column to a legacy database without losing rows', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-idem-legacy-'));
+    const dbPath = path.join(dir, 'idem.db');
+    try {
+      // Create a legacy database with the old schema (no seen_at column)
+      const legacy = new Database(dbPath);
+      legacy.exec(`
+        CREATE TABLE seen_tx_hashes (
+          tx_hash TEXT PRIMARY KEY
+        )
+      `);
+      legacy.prepare('INSERT INTO seen_tx_hashes (tx_hash) VALUES (?)').run('legacy-hash-1');
+      legacy.prepare('INSERT INTO seen_tx_hashes (tx_hash) VALUES (?)').run('legacy-hash-2');
+      legacy.close();
+
+      // Opening the store migrates in place
+      const store = new SqliteIdempotencyStore(dbPath);
+      // Legacy rows must still be found
+      expect(await store.has('legacy-hash-1')).toBe(true);
+      expect(await store.has('legacy-hash-2')).toBe(true);
+      // New records get a non-null seen_at
+      await store.record('new-hash');
+      expect(await store.has('new-hash')).toBe(true);
+      store.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ─── SqliteIdempotencyStore — prune ──────────────────────────────────────────
+
+describe('SqliteIdempotencyStore — prune', () => {
+  it('prune removes only rows older than the cutoff and returns the count', async () => {
+    const store = new SqliteIdempotencyStore(':memory:');
+
+    // Record three hashes. We then reach into the db to backdate two of them.
+    await store.record('hash-old-1');
+    await store.record('hash-old-2');
+    await store.record('hash-new');
+
+    // Backdate the two "old" hashes by 2 hours
+    const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+    const db = (store as unknown as { db: Database.Database }).db;
+    db.prepare("UPDATE seen_tx_hashes SET seen_at = ? WHERE tx_hash IN ('hash-old-1', 'hash-old-2')").run(twoHoursAgo);
+
+    // Prune rows older than 1 hour
+    const deleted = store.prune(60 * 60 * 1000);
+    expect(deleted).toBe(2);
+
+    expect(await store.has('hash-old-1')).toBe(false);
+    expect(await store.has('hash-old-2')).toBe(false);
+    expect(await store.has('hash-new')).toBe(true);
+
+    store.close();
+  });
+
+  it('prune keeps legacy rows with null seen_at', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-prune-legacy-'));
+    const dbPath = path.join(dir, 'idem.db');
+    try {
+      // Legacy database — no seen_at column
+      const legacy = new Database(dbPath);
+      legacy.exec(`CREATE TABLE seen_tx_hashes (tx_hash TEXT PRIMARY KEY)`);
+      legacy.prepare('INSERT INTO seen_tx_hashes (tx_hash) VALUES (?)').run('legacy-null');
+      legacy.close();
+
+      const store = new SqliteIdempotencyStore(dbPath);
+      // Prune with a very large window — legacy row must survive
+      const deleted = store.prune(0); // cutoff = now, so anything with seen_at < now is eligible
+      // The legacy row has seen_at = NULL, so it must NOT be deleted
+      expect(await store.has('legacy-null')).toBe(true);
+      // prune returns 0 since only the legacy row exists and it has null seen_at
+      expect(deleted).toBe(0);
+      store.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('prune returns 0 when no rows are older than the cutoff', async () => {
+    const store = new SqliteIdempotencyStore(':memory:');
+    await store.record('recent-hash');
+    // Prune with 0ms window — but cutoff is Date.now() so nothing qualifies
+    // since we just inserted it at ~Date.now()
+    const deleted = store.prune(60 * 60 * 1000); // 1 hour — nothing is that old
+    expect(deleted).toBe(0);
+    expect(await store.has('recent-hash')).toBe(true);
+    store.close();
   });
 });
