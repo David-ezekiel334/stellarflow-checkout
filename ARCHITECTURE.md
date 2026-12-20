@@ -125,7 +125,10 @@ factory (with HMAC-SHA256 signing) is tracked as a v0.5 roadmap item — see
 // Underpayment — customer sent less than quoted
 { type: 'payment.underpayment', session: CheckoutSession, txHash: string, reason: string }
 
-// Quote expired — price may have changed
+// Quote expired — price may have changed.
+// NOTE: no code path currently emits this event. The expiry transition
+// (pending/submitting → expired) is owned by the open stuck-session expiry
+// issue and will produce this event when that work ships.
 { type: 'quote.expired', session: CheckoutSession }
 ```
 
@@ -340,6 +343,7 @@ stellarflow-checkout/
 │   ├── core/           # Memo matching, idempotency, price quoting, SEP-0007, Horizon listener
 │   ├── server/         # Express middleware, session manager, payment processor
 │   ├── widget/         # Vanilla JS embeddable widget (no framework)
+│   ├── react/          # React wrapper component for the StellarFlow vanilla widget
 │   └── demo/           # Reference storefront (Node/Express)
 ├── .github/
 │   └── workflows/      # CI: lint, typecheck, test
@@ -492,133 +496,6 @@ The escrow checkout mode adds a parallel flow to the classic Horizon payment.
 Funds flow through a Soroban smart contract rather than directly to the merchant.
 
 ```
-Customer Browser / Wallet                 StellarFlow Server              Soroban RPC / Chain
-        │                                        │                               │
-        │ 1. POST /api/escrow                    │                               │
-        │   { payerAddress, merchantAddress,     │                               │
-        │     tokenContractId, amount }          │                               │
-        │───────────────────────────────────────▶│                               │
-        │                                        │ buildUnsignedContractTx       │
-        │                                        │──────────────────────────────▶│
-        │                                        │◀── unsignedXdr ───────────────│
-        │◀── { orderId, unsignedDepositXdr } ────│                               │
-        │                                        │                               │
-        │ 2. Wallet signs XDR locally            │                               │
-        │    (no key sent to server)             │                               │
-        │                                        │                               │
-        │ 3. POST /api/escrow/:id/submit         │                               │
-        │   { signedDepositXdr }                 │                               │
-        │───────────────────────────────────────▶│ validate XDR                  │
-        │                                        │ submitSignedTx ───────────────▶
-        │                                        │ poll until SUCCESS/FAILED ────▶
-        │◀── { txHash, status: 'deposited' } ────│                               │
-        │                                        │                               │
-        │ 4. GET /api/escrow/:id (optional poll) │                               │
-        │───────────────────────────────────────▶│ simulateContract(get_escrow)  │
-        │                                        │──────────────────────────────▶│
-        │◀── { status, onChain: { Held, ... } }──│◀── EscrowRecord ──────────────│
-        │                                        │                               │
-        │ 5. Merchant: POST /api/escrow/:id/release                              │
-        │   { merchantAddress, amount? }       │                               │
-        │───────────────────────────────────────▶│ validate amount ≤ remaining  │
-        │                                        │ buildUnsignedContractTx      │
-        │                                        │──────────────────────────────▶│
-        │◀── { unsignedReleaseXdr, amount,     ──│◀── unsignedXdr ───────────────│
-        │     remainingAmount }                 │                               │
-        │                                        │                               │
-        │ 6. Merchant wallet signs XDR           │                               │
-        │    (no key sent to server)             │                               │
-        │                                        │                               │
-        │ 7. POST /api/escrow/:id/release/submit │                               │
-        │   { signedReleaseXdr, amount? }        │                               │
-        │───────────────────────────────────────▶│ validate XDR                  │
-        │                                        │ submitSignedTx ───────────────▶
-        │                                        │ getEscrow() verify ───────────▶
-        │◀── { txHash, status: 'fulfilled' } ────│                               │ funds → merchant
-        │   (partial: status 'deposited',        │                               │
-        │    remainingAmount decremented)        │                               │
-```
-
-### Non-custodial split
-
-The write path is deliberately split in two to preserve the non-custodial invariant:
-
-| Step | Who holds the key | What happens |
-|------|------------------|-------------|
-| `buildUnsignedContractTx` | Nobody — no key needed | Server loads account, simulates, assembles footprint, returns unsigned XDR |
-| Wallet signs | Wallet (Freighter, Albedo, etc.) | User approves in their wallet; server never sees key |
-| `submitSignedTx` | Nobody — no key needed | Server validates XDR, submits to chain, polls for result |
-
-`invokeContract` (which combines all three with an injected signer callback) exists only for scripts and tests. It must never be called from an HTTP request handler.
-
-### XDR validation (submit endpoint)
-
-Before forwarding a signed deposit XDR to the chain, the server decodes every argument:
-
-1. XDR parses as a `Transaction` (not `FeeBump`)
-2. Exactly one `invokeHostFunction` operation
-3. Host function type is `invokeContract` (not `uploadContractWasm` / `createContract`)
-4. Operation has no per-op source account, OR it equals `session.payerAddress`
-5. Transaction source account equals `session.payerAddress`
-6. Invoked contract ID equals `session.contractId`
-7. Method name equals `"deposit"`
-8. `arg[0]` payer equals `session.payerAddress` (exact)
-9. `arg[1]` merchant equals `session.merchantAddress` (exact)
-10. `arg[2]` amount equals `BigInt(session.amount)` (exact bigint)
-11. `arg[3]` token equals `session.tokenContractId` (exact)
-12. `arg[4]` order\_id equals `session.orderId` bytes (exact 32-byte comparison)
-13. `arg[5]` timeout\_ledgers equals `session.requestedTimeoutLedgers` (exact u32)
-
-After confirmation, `getEscrow()` re-reads the on-chain record and verifies payer/merchant/amount/token before setting `deposited`. Mismatch → terminal `mismatch` status.
-
-The same structural checks (1–7) apply to release/submit and refund/submit, plus an amount check: the release XDR must carry exactly two arguments (`order_id`, `amount`) and the refund XDR exactly three (`order_id`, `caller`, `amount`), with the amount argument equal to the requested settlement amount (exact bigint) and no greater than `session.remainingAmount`. Omitting `amount` in the request body settles the full remaining amount.
-
-### Session status lifecycle
-
-```
-pending ──(submit + on-chain verified)──▶ deposited ──(release/submit settles remainder)──▶ fulfilled
-   │                                          │
-   └──(POLL_TIMEOUT: stays pending)           ├──(partial release/refund: stays deposited,
-   │                                          │   remainingAmount decremented)
-   └──(on-chain record mismatch)──▶ mismatch  └──(refund/submit settles remainder)──▶ refunded
-                                                              (terminal — investigate stays on mismatch)
-```
-
-The session status is the server's view. The on-chain status (from `get_escrow`) is canonical. `GET /api/escrow/:id` reconciles them — only if on-chain payer/merchant/amount/token match the session does the server adopt the on-chain status. A partial settlement leaves the on-chain record `Held`, so the session stays `deposited` while `remainingAmount` tracks the on-chain `remaining` balance.
-
-### 503 guard
-
-If `ESCROW_CONTRACT_ID` is not set in the environment, all escrow endpoints return `503 "escrow not configured"`. The server never crashes on missing config, and the classic Horizon flow is unaffected.
-
-### Escrow contract error codes
-
-Contract errors (codes 1–7) are detected during simulation and surface as `EscrowClientError`:
-
-| Code | Name | HTTP |
-|------|------|------|
-| 1 | AlreadyExists | 409 |
-| 2 | NotFound | 404 |
-| 3 | AlreadyReleased | 409 |
-| 4 | AlreadyRefunded | 409 |
-| 5 | NotMerchant | 403 |
-| 6 | NotAuthorized | 403 |
-| 7 | TimeoutNotElapsed | 409 |
-
-RPC-layer errors (`EscrowRpcError`) are distinct and map to 400/502/504 depending on kind.
-
----
-
-
----
-
-## Soroban escrow data flow (v0.2)
-
-### Overview
-
-The escrow checkout mode adds a parallel flow to the classic Horizon payment.
-Funds flow through a Soroban smart contract rather than directly to the merchant.
-
-```
 Customer Browser / Wallet           StellarFlow Server          Soroban RPC / Chain
         │                                   │                           │
         │ 1. POST /api/escrow               │                           │
@@ -711,7 +588,13 @@ pending ──(submit succeeds + on-chain verified)──▶ deposited ──(re
 
 The session status is the server's view. The on-chain status (from `get_escrow`) is canonical. `GET /api/escrow/:id` reconciles them — if the on-chain record matches the session's payer/merchant/amount/token, the on-chain status is adopted. If they don't match, a `reconcileError` is returned and the session is NOT promoted.
 
+### 503 guard
+
+If `ESCROW_CONTRACT_ID` is not set in the environment, all escrow endpoints return `503 "escrow not configured"`. The server never crashes on missing config, and the classic Horizon flow is unaffected.
+
 ### Contract error mapping
+
+Contract errors are detected during simulation and surface as `EscrowClientError`:
 
 | Code | Contract name | HTTP status |
 |------|---------------|-------------|
@@ -722,4 +605,9 @@ The session status is the server's view. The on-chain status (from `get_escrow`)
 | 5 | NotMerchant | 403 |
 | 6 | NotAuthorized | 403 |
 | 7 | TimeoutNotElapsed | 409 |
+| 8 | InvalidAmount | 400 |
+| 9 | SameParty | 400 |
+| 10 | TimeoutTooLong | 400 |
+
+RPC-layer errors (`EscrowRpcError`) are distinct and map to 400/502/504 depending on kind.
 

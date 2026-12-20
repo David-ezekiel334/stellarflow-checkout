@@ -12,6 +12,20 @@ checklist.
 
 ## [Unreleased]
 
+### 2025-07-15 — docs/readme-architecture-fixes-133
+
+**Changes:**
+- `README.md` packages table: added `@stellarflow/react` row with its one-line description ("React wrapper component for the StellarFlow vanilla checkout widget").
+- `README.md` project-structure tree: added `react/` entry alongside core, server, widget, demo.
+- `ARCHITECTURE.md` package-structure tree: added `react/` entry.
+- `ARCHITECTURE.md`: removed the first (earlier) copy of the "Soroban escrow data flow (v0.2)" section. The surviving copy is the later one, which carries the current partial-settlement and reconcile wording. The only content unique to the deleted copy was the "503 guard" subsection, which has been folded into the surviving section.
+- `ARCHITECTURE.md` "Contract error mapping" table: extended to codes 1–10, adding `InvalidAmount` (8, HTTP 400), `SameParty` (9, HTTP 400), and `TimeoutTooLong` (10, HTTP 400), matching `contracts/escrow/README.md` and `ESCROW_ERROR_CODES` in `escrow-session.ts`.
+- `ARCHITECTURE.md` `quote.expired` webhook event: annotated as currently unemitted; a comment notes that the expiry transition work owns this event.
+
+**Why:** Issue #133 — both README package inventories and the ARCHITECTURE package-structure tree omitted the `packages/react` workspace. ARCHITECTURE contained a full duplicate of the "Soroban escrow data flow (v0.2)" section with diverging wording, and both copies' error tables stopped at code 7 while the contract defines 1–10.
+
+closes #133
+
 ### 2025-07-15 — fix/react-stale-callbacks-error-event-131
 
 **Changes:**
