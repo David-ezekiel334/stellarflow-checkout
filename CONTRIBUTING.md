@@ -69,15 +69,11 @@ proposals for three ecosystems:
 
 ## Good first issues
 
-One issue is open for contribution right now. Full details (acceptance criteria,
-files to touch) are in [docs/good-first-issues.md](docs/good-first-issues.md).
-
-- **React wrapper** (`complexity: medium`) — the `<StellarFlowCheckout>` component is
-  already implemented in `packages/react`; see
-  [docs/good-first-issues.md](docs/good-first-issues.md) for the full implementation
-  notes and remaining extension opportunities.
-
-Pick it up by opening a GitHub issue, then follow the workflow above.
+There are no open good-first issues at the moment. Check the
+[issue tracker](https://github.com/joshuaodoh122-hub/stellarflow-checkout/issues)
+for newly filed issues labelled `good first issue`, or see the
+[Roadmap ideas](#roadmap-ideas-not-open-for-contribution-yet) section below
+for future work that is not yet filed.
 
 ## Roadmap ideas (not open for contribution yet)
 

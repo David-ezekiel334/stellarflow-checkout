@@ -214,8 +214,8 @@ Truthfully, from the code (see [SECURITY.md](SECURITY.md) for the full design):
   restart. On-chain escrow funds stay safe — the contract holds them — but the
   server forgets the sessions; reconcile with `GET /api/escrow/:orderId`.
   `SqliteSessionStore` and `SqliteIdempotencyStore` ship in `@stellarflow/server`
-  (`packages/server/src/sqlite-store.ts`); wiring them into the demo server is
-  tracked separately.
+  (`packages/server/src/sqlite-store.ts`) and are wired through `SESSION_STORE=sqlite`
+  in the demo server.
 - **One token per escrow session, pinned by the server.** Each escrow session
   fixes one SAC token at creation and the server rejects a deposit whose token
   differs (`escrow-router.ts` XDR validation, arg[3]). The contract itself has
@@ -252,7 +252,7 @@ Truthfully, from the code (see [SECURITY.md](SECURITY.md) for the full design):
   (`DEFAULT_QUOTE_TTL_MS` in `packages/core/src/price-quote.ts`). This is an
   external dependency. `ReflectorPriceSource` ships in `@stellarflow/core`
   (`packages/core/src/reflector-price-source.ts`) as an alternative on-chain oracle;
-  wiring it into the demo server is tracked separately.
+  enable it with `PRICE_SOURCE=reflector` in the demo server.
 - **Unaudited.** Neither the server nor the escrow contract has been
   professionally audited. Testnet is the default; mainnet is opt-in with a
   startup warning. Use at your own risk.
@@ -670,7 +670,7 @@ npm install        # install all workspace dependencies
 npm run build      # compile all TypeScript packages
 npm run typecheck  # type-check without emitting
 npm run lint       # ESLint
-npm test           # run all tests (see CI badge; 372 across 17 suites as of 2026-11-23)
+npm test           # run all tests (see CI badge for current counts)
 npm run test:coverage  # with coverage report, enforcing each package's coverageThreshold floor
 npm run audit:prod     # HIGH/CRITICAL npm production-advisory gate (allowlist in scripts/audit_prod_deps.mjs)
 npm run audit:contracts # cargo audit gate over contracts/escrow/Cargo.lock
@@ -719,8 +719,9 @@ cd packages/server && npm test
    [ARCHITECTURE.md](ARCHITECTURE.md) for the manual refund process.
 
 4. **In-memory session storage (demo default).** `SqliteSessionStore` and
-   `SqliteIdempotencyStore` are implemented in `packages/server/src/sqlite-store.ts`.
-   The remaining gap is wiring them into the demo server, which is tracked separately.
+   `SqliteIdempotencyStore` are implemented in `packages/server/src/sqlite-store.ts`
+   and are wired into the demo server via `SESSION_STORE=sqlite` and
+   `SQLITE_DB_PATH` (see `docs/environment.md`).
 
 5. **No time-based session expiry sweep for pending sessions.** A `setInterval` sweep
    in the demo server already transitions both `pending` and `submitting` sessions past
@@ -770,9 +771,9 @@ cd packages/server && npm test
 | v0.2 | Soroban escrow checkout (built, unit-tested, and live testnet runs completed 2026-11-23 and 2026-12-20; see [docs/testnet-proof.md](docs/testnet-proof.md)) |
 | Shipped in v0.2 | Escrow: partial releases/refunds (`release(order_id, amount)` / `refund(order_id, caller, amount)` with server-side amount validation and per-session remaining balance) |
 | v0.2 (future) | Escrow: third-party arbitration (no arbiter role in current version) |
-| Shipped in `@stellarflow/core` | Reflector on-chain price oracle (`ReflectorPriceSource` via `PriceSource` interface; `packages/core/src/reflector-price-source.ts`, tested in `packages/core/src/__tests__/reflector-price-source.test.ts`); demo wiring tracked separately |
-| Shipped in `@stellarflow/server` | Persistent session and idempotency stores (`SqliteSessionStore`, `SqliteIdempotencyStore`; `packages/server/src/sqlite-store.ts`, tested in `packages/server/src/__tests__/sqlite-store.test.ts`); demo wiring tracked separately |
-| Shipped in `@stellarflow/server` | HTTP webhook delivery with HMAC signing (`createHttpWebhookHandler`; `packages/server/src/http-webhook-handler.ts`, tested in `packages/server/src/__tests__/http-webhook-handler.test.ts`); demo wiring tracked separately |
+| Shipped in `@stellarflow/core` | Reflector on-chain price oracle (`ReflectorPriceSource` via `PriceSource` interface; `packages/core/src/reflector-price-source.ts`, tested in `packages/core/src/__tests__/reflector-price-source.test.ts`); enable with `PRICE_SOURCE=reflector` in the demo server |
+| Shipped in `@stellarflow/server` | Persistent session and idempotency stores (`SqliteSessionStore`, `SqliteIdempotencyStore`; `packages/server/src/sqlite-store.ts`, tested in `packages/server/src/__tests__/sqlite-store.test.ts`); enable with `SESSION_STORE=sqlite` in the demo server |
+| Shipped in `@stellarflow/server` | HTTP webhook delivery with HMAC signing (`createHttpWebhookHandler`; `packages/server/src/http-webhook-handler.ts`, tested in `packages/server/src/__tests__/http-webhook-handler.test.ts`); enable with `WEBHOOK_URL` and `WEBHOOK_SECRET` in the demo server |
 | v1.0 | Shopify / WooCommerce plugins |
 
 ---

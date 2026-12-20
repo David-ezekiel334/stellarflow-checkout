@@ -40,6 +40,7 @@ body:
         - "@stellarflow/core"
         - "@stellarflow/server"
         - "@stellarflow/widget"
+        - "@stellarflow/react"
         - "@stellarflow/demo"
         - "contracts/escrow (Rust/Soroban)"
         - "Documentation / CI"

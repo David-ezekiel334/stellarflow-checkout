@@ -34,7 +34,7 @@ The server exits at startup when a required variable is missing or invalid.
 | `REFLECTOR_CONTRACT_ID` | — | Required when `PRICE_SOURCE=reflector`. Deployed Reflector oracle contract address (C…). Mainnet ReflectorPulse: `CAFJZQWSED6YAWZU3GWRTOCNPPCGBN32L7QV43XX5LZLFTK6JLN34DLN`. |
 | `REFLECTOR_RPC_URL` | Falls back to `SOROBAN_RPC_URL`, then to the network default | Soroban RPC endpoint used by `ReflectorPriceSource`. |
 | `SESSION_SWEEP_INTERVAL_MS` | `60000` (60 seconds) | How often the server sweeps for `submitting` sessions that have passed their `expiresAt` and transitions them to `expired`. |
-| `WEBHOOK_URL` | — | Full URL of your webhook receiver. When set alongside `WEBHOOK_SECRET`, the demo delivers `payment.received` and `payment.review` events over HTTP as well as logging them to the console. |
+| `WEBHOOK_URL` | — | Full URL of your webhook receiver. When set alongside `WEBHOOK_SECRET`, the demo delivers `payment.confirmed`, `payment.overpaid`, `payment.underpayment`, and `payment.review_required` events over HTTP as well as logging them to the console. |
 | `WEBHOOK_SECRET` | — | HMAC-SHA256 signing secret for HTTP webhook payloads. Verify the `X-StellarFlow-Signature` header on your server. Required when `WEBHOOK_URL` is set. |
 | `RELEASE_API_KEY` | — | Bearer token required on `POST /api/escrow/:id/release` and `POST /api/escrow/:id/release/submit`. The escrow router factory (`createEscrowRouterFromEnv`) reads this directly from the environment; the demo no longer passes it explicitly. When unset in `NODE_ENV=production`, those endpoints return 503. |
 
