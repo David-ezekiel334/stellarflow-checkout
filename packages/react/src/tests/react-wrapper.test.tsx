@@ -39,10 +39,18 @@ function findContainer(container: HTMLElement) {
 // ─── StellarFlow global mock ──────────────────────────────────────────────────
 
 let initSpy: jest.Mock;
+let destroySpy: jest.Mock;
 
 beforeEach(() => {
   initSpy = jest.fn();
-  (window as Window & { StellarFlow?: { init: jest.Mock } }).StellarFlow = { init: initSpy };
+  destroySpy = jest.fn((selectorOrElement?: string | Element) => {
+    if (selectorOrElement instanceof Element) selectorOrElement.replaceChildren();
+    document.querySelector('.sf-modal-backdrop')?.remove();
+  });
+  (window as Window & { StellarFlow?: { init: jest.Mock; destroy: jest.Mock } }).StellarFlow = {
+    init: initSpy,
+    destroy: destroySpy,
+  };
 });
 
 afterEach(() => {
@@ -247,4 +255,71 @@ describe('StellarFlowCheckout', () => {
 
     expect(onError).not.toHaveBeenCalled();
   });
+
+  it('re-initialises with the latest payment amount and destroys the previous instance first', () => {
+    const { container, rerender } = render(<StellarFlowCheckout {...BASE_PROPS} />);
+    const el = findContainer(container);
+
+    rerender(<StellarFlowCheckout {...BASE_PROPS} fiatAmount={24.5} />);
+
+    expect(el.getAttribute('data-fiat-amount')).toBe('24.5');
+    expect(destroySpy).toHaveBeenCalledTimes(1);
+    expect(destroySpy).toHaveBeenCalledWith(el);
+    expect(initSpy).toHaveBeenCalledTimes(2);
+    expect(destroySpy.mock.invocationCallOrder[0]).toBeLessThan(
+      initSpy.mock.invocationCallOrder[1],
+    );
+  });
+
+  it('re-initialises when API URL, asset, or label changes', () => {
+    const { container, rerender } = render(<StellarFlowCheckout {...BASE_PROPS} />);
+
+    rerender(
+      <StellarFlowCheckout
+        {...BASE_PROPS}
+        apiUrl="https://new-store.example.com"
+        asset="USDC"
+        label="Updated product"
+      />,
+    );
+
+    const el = findContainer(container);
+    expect(el.getAttribute('data-api-url')).toBe('https://new-store.example.com');
+    expect(el.getAttribute('data-asset')).toBe('USDC');
+    expect(el.getAttribute('data-label')).toBe('Updated product');
+    expect(destroySpy).toHaveBeenCalledTimes(1);
+    expect(initSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not re-initialise when only callback props change', () => {
+    const firstOnPaid = jest.fn();
+    const secondOnPaid = jest.fn();
+    const { container, rerender } = render(
+      <StellarFlowCheckout {...BASE_PROPS} onPaid={firstOnPaid} />,
+    );
+    const el = findContainer(container);
+
+    rerender(<StellarFlowCheckout {...BASE_PROPS} onPaid={secondOnPaid} />);
+
+    expect(initSpy).toHaveBeenCalledTimes(1);
+    expect(destroySpy).not.toHaveBeenCalled();
+
+    act(() => dispatch(el, 'stellarflow:paid', { orderId: 'latest-callback' }));
+    expect(secondOnPaid).toHaveBeenCalledWith({ orderId: 'latest-callback' });
+    expect(firstOnPaid).not.toHaveBeenCalled();
+  });
+
+  it('destroys the widget and removes an open modal from document.body on unmount', () => {
+    const { container, unmount } = render(<StellarFlowCheckout {...BASE_PROPS} />);
+    const el = findContainer(container);
+    const modal = document.createElement('div');
+    modal.className = 'sf-modal-backdrop';
+    document.body.appendChild(modal);
+
+    act(() => unmount());
+
+    expect(destroySpy).toHaveBeenCalledWith(el);
+    expect(document.body.contains(modal)).toBe(false);
+  });
+
 });
