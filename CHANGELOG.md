@@ -12,6 +12,18 @@ checklist.
 
 ## [Unreleased]
 
+### 2026-12-21 — fix/react-prop-reinit-cleanup-167
+
+**Changes:**
+- `packages/react/src/index.tsx`: re-run the widget effect when `apiUrl`, `fiatAmount`, `asset`, or `label` changes; call the widget's `destroy(container)` during cleanup before re-initialising or unmounting. Callback props remain ref-backed and are intentionally excluded from the effect dependencies.
+- `packages/react/src/tests/react-wrapper.test.tsx`: cover payment amount updates, configuration changes, callback-only updates, and removal of an open modal during unmount.
+
+**Why:** The React wrapper previously initialised the vanilla widget only once. Updating checkout configuration changed the DOM attributes but left the existing widget instance using stale values; unmounting also failed to dispose of the widget's modal and timers.
+
+**Tests:** Added regression tests for all four acceptance criteria. Not run in this environment.
+
+**Limits:** The cleanup relies on the `StellarFlow.destroy` API added by merged PR #211. The compatibility fallback clears container children when an older widget bundle does not expose `destroy`, but only the current widget API can close an open modal and stop its timers.
+
 ### 2026-12-20 ? feat/escrow-allow-lists-170
 
 **Changes:**
