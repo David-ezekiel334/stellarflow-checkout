@@ -72,6 +72,7 @@ declare global {
   interface Window {
     StellarFlow?: {
       init: (selector: string) => void;
+      destroy?: (selectorOrElement: string | Element) => void;
     };
   }
 }
@@ -148,16 +149,21 @@ export function StellarFlowCheckout({
       container.removeEventListener('stellarflow:review', handleReview);
       container.removeEventListener('stellarflow:error', handleError);
 
-      // Remove all child nodes so a future remount starts with a clean container.
-      // The container element itself is kept by React; only its contents are cleared.
+      // Destroy the vanilla widget before React re-initialises it or removes
+      // this container. This closes any open checkout modal and stops polling
+      // and countdown timers owned by the widget instance.
+      window.StellarFlow?.destroy?.(container);
+
+      // Keep the wrapper safe with older widget bundles that do not expose
+      // destroy(); the current widget destroy() also clears this container.
       while (container.firstChild) {
         container.removeChild(container.firstChild);
       }
     };
-  // The effect runs only on mount/unmount. Callbacks are captured via refs
-  // updated on every render, so the latest callbacks are always invoked
-  // without re-registering listeners.
-  }, []);
+  // Callback refs deliberately stay out of this list: changing a callback
+  // must not tear down an active checkout. Payment configuration changes do
+  // destroy the old checkout (closing its modal) and initialise a fresh one.
+  }, [apiUrl, fiatAmount, asset, label, instanceClass]);
 
   return (
     <div
